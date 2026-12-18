@@ -23,7 +23,7 @@ async function promoteToAdmin(userId: number) {
     }
 
     if (user.role === 'admin') {
-      console.log(`✓ 用户 ${user.email} (ID: ${userId}) 已经是管理员`);
+      console.info(`✓ 用户 ${user.email} (ID: ${userId}) 已经是管理员`);
       process.exit(0);
     }
 
@@ -34,12 +34,12 @@ async function promoteToAdmin(userId: number) {
     });
 
     // 审计日志
-    console.log(`✅ 成功将用户提升为管理员:`);
-    console.log(`   Email: ${user.email}`);
-    console.log(`   User ID: ${userId}`);
-    console.log(`   Time: ${new Date().toISOString()}`);
-    console.log(`   Previous Role: ${user.role}`);
-    console.log(`   New Role: admin`);
+    console.info(`✅ 成功将用户提升为管理员:`);
+    console.info(`   Email: ${user.email}`);
+    console.info(`   User ID: ${userId}`);
+    console.info(`   Time: ${new Date().toISOString()}`);
+    console.info(`   Previous Role: ${user.role}`);
+    console.info(`   New Role: admin`);
 
     process.exit(0);
   } catch (error) {

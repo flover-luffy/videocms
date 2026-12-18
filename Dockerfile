@@ -22,6 +22,11 @@ COPY . .
 
 ENV NEXT_TELEMETRY_DISABLED=1
 
+# npm ci --ignore-scripts 会跳过 @prisma/engines 的 postinstall，此处仅显式为锁定版本的
+# @prisma/engines 安装引擎并断言 schema-engine 二进制存在，确保容器启动 prisma migrate deploy 不依赖运行时联网下载。
+RUN node node_modules/@prisma/engines/scripts/postinstall.js && \
+    test -n "$(ls node_modules/@prisma/engines/schema-engine* 2>/dev/null)"
+
 # 构建必须通过 BuildKit secret 提供真实 .env，禁止使用任何占位配置。
 RUN --mount=type=secret,id=app_env,target=/app/.env,required=true \
     npx prisma generate && npm run build && \

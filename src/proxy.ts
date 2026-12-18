@@ -3,7 +3,7 @@ import type { NextRequest } from "next/server";
 import { importSPKI, jwtVerify } from "jose";
 import { addSecurityHeaders, buildCspHeader } from "@/lib/security-headers";
 import { CsrfProtection } from "@/lib/csrf-protection";
-import { getClientIp } from "@/lib/server-utils";
+import { createRateLimiter } from "@/lib/rate-limit";
 import {
   applyCorsHeaders,
   isCrossOriginRequest,
@@ -13,18 +13,48 @@ import {
 const JWT_ALG = "RS256";
 const JWT_ISSUER = process.env.JWT_ISSUER || "videocms";
 const JWT_AUDIENCE = process.env.JWT_AUDIENCE || "videocms-web";
-const MAX_RATE_LIMIT_KEYS = 20_000;
+
+/**
+ * 公开认证写接口及令牌刷新/登出接口：
+ * 因 refresh_token 绑定 Path=/api/auth，access_token 过期后访问任意页面会以 anon 重签 CSRF Cookie；
+ * 随后发起下列请求时浏览器会携带 refresh_token，需同时允许当前会话绑定签名与 anon 签名，
+ * 避免刷新与重新登录 403 死锁（仍有严格同源 Origin + Double Submit Cookie 防护）。
+ * 已认证业务写接口（/api/user/*、/api/admin/* 等）不在此列，始终要求绑定 u:<id>。
+ */
+const CSRF_ANON_COMPATIBLE_AUTH_PATHS = new Set([
+  "/api/auth/login",
+  "/api/auth/register",
+  "/api/auth/forgot-password",
+  "/api/auth/reset-password",
+  "/api/auth/send-code",
+  "/api/auth/refresh",
+  "/api/auth/logout",
+]);
 
 const jwtPublicKey = normalizePublicKey(process.env.JWT_PUBLIC_KEY);
 let publicKeyPromise: ReturnType<typeof importSPKI> | null = null;
 
-type RateRecord = { count: number; resetTime: number };
+// 统一复用分布式原子限流器（Redis Lua 原子计数，无 Redis 时回退内存 LRU），避免多实例双轨不一致；
+// 登录专项频控（ip+email 5次/15m、单 IP 20次/15m）统一收口在 /api/auth/login/route.ts。
+const apiRateLimiter = createRateLimiter({
+  name: "proxy-api",
+  maxRequests: 60,
+  windowMs: 60 * 1000,
+  maxCacheSize: 20_000,
+});
 
-const rateLimitStore = new Map<string, RateRecord>();
-const AUTH_RATE_LIMIT = { maxRequests: 5, windowMs: 15 * 60 * 1000 };
-const API_RATE_LIMIT = { maxRequests: 60, windowMs: 60 * 1000 };
-
-let lastCleanup = Date.now();
+export function resolveAcceptedCsrfScopes(
+  pathname: string,
+  sessionScope: string,
+): string[] {
+  if (
+    sessionScope !== "anon" &&
+    CSRF_ANON_COMPATIBLE_AUTH_PATHS.has(pathname)
+  ) {
+    return [sessionScope, "anon"];
+  }
+  return [sessionScope];
+}
 
 function normalizePublicKey(value: string | undefined): string {
   const raw = value?.trim();
@@ -61,74 +91,6 @@ function finalizeEarlyResponse(
     applyCorsHeaders(response, allowedOrigin, includeMaxAge);
   }
   return addSecurityHeaders(response, undefined, pathname);
-}
-
-function cleanupExpiredEntries() {
-  const now = Date.now();
-  if (now - lastCleanup < 5 * 60 * 1000) return;
-
-  lastCleanup = now;
-  for (const [key, record] of rateLimitStore) {
-    if (now > record.resetTime) {
-      rateLimitStore.delete(key);
-    }
-  }
-}
-
-function evictRateLimitEntries() {
-  if (rateLimitStore.size < MAX_RATE_LIMIT_KEYS) {
-    return;
-  }
-
-  cleanupExpiredEntries();
-  if (rateLimitStore.size < MAX_RATE_LIMIT_KEYS) {
-    return;
-  }
-
-  const overflow = rateLimitStore.size - MAX_RATE_LIMIT_KEYS + 1;
-  let removed = 0;
-  for (const key of rateLimitStore.keys()) {
-    rateLimitStore.delete(key);
-    removed += 1;
-    if (removed >= overflow) {
-      break;
-    }
-  }
-}
-
-function checkRateLimit(
-  ip: string,
-  prefix: string,
-  config: { maxRequests: number; windowMs: number },
-): NextResponse | null {
-  cleanupExpiredEntries();
-
-  const key = `${prefix}:${ip}`;
-  const now = Date.now();
-  const record = rateLimitStore.get(key);
-
-  if (!record || now > record.resetTime) {
-    evictRateLimitEntries();
-    rateLimitStore.set(key, { count: 1, resetTime: now + config.windowMs });
-    return null;
-  }
-
-  record.count += 1;
-  rateLimitStore.set(key, record);
-
-  if (record.count > config.maxRequests) {
-    return NextResponse.json(
-      { error: "Too many requests, please try again later" },
-      {
-        status: 429,
-        headers: {
-          "Retry-After": String(Math.ceil((record.resetTime - now) / 1000)),
-        },
-      },
-    );
-  }
-
-  return null;
 }
 
 function extractBearerToken(request: NextRequest): string | null {
@@ -230,34 +192,21 @@ export async function proxy(request: NextRequest) {
   }
 
   const session = await resolveSessionContext(request);
+  const acceptedCsrfScopes = resolveAcceptedCsrfScopes(
+    pathname,
+    session.sessionScope,
+  );
 
   const csrfError = await CsrfProtection.middleware(
     request,
-    session.sessionScope,
+    acceptedCsrfScopes,
   );
   if (csrfError) {
     return finalizeEarlyResponse(csrfError, pathname, allowedOrigin);
   }
 
   if (isApiPath) {
-    const clientIp = getClientIp(request);
-
-    if (pathname === "/api/auth/login" && request.method === "POST") {
-      const authRateLimitResponse = checkRateLimit(
-        clientIp,
-        "auth",
-        AUTH_RATE_LIMIT,
-      );
-      if (authRateLimitResponse) {
-        return finalizeEarlyResponse(
-          authRateLimitResponse,
-          pathname,
-          allowedOrigin,
-        );
-      }
-    }
-
-    const apiRateLimitResponse = checkRateLimit(clientIp, "api", API_RATE_LIMIT);
+    const apiRateLimitResponse = await apiRateLimiter(request);
     if (apiRateLimitResponse) {
       return finalizeEarlyResponse(
         apiRateLimitResponse,

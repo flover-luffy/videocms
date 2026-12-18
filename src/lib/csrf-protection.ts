@@ -231,10 +231,11 @@ export class CsrfProtection {
    * 改进的 CSRF 验证中间件
    * 1) 严格校验完整 Origin（存在时不回退 Referer），缺 Origin 时校验 Referer
    * 2) 校验双提交 Cookie 与 Header 常量时间匹配，并校验 HMAC 会话绑定签名
+   *    支持传入多个允许的 sessionScope（例如公开认证/刷新接口允许当前会话或 anon 签名）
    */
   static async middleware(
     request: NextRequest,
-    sessionScope: string = "anon",
+    sessionScope: string | readonly string[] = "anon",
   ): Promise<NextResponse | null> {
     // 1. 仅对状态改变的请求进行检查
     if (!["POST", "PUT", "DELETE", "PATCH"].includes(request.method)) {
@@ -315,10 +316,16 @@ export class CsrfProtection {
         );
       }
 
-      const validSignature = await this.verifySignedToken(
-        cookieToken,
-        sessionScope,
-      );
+      const acceptedScopes = Array.isArray(sessionScope)
+        ? sessionScope
+        : [sessionScope];
+      let validSignature = false;
+      for (const scope of acceptedScopes) {
+        if (await this.verifySignedToken(cookieToken, scope)) {
+          validSignature = true;
+          break;
+        }
+      }
       if (!validSignature) {
         return NextResponse.json(
           { error: "CSRF: Invalid token signature" },

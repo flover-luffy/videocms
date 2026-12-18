@@ -51,3 +51,7 @@ next-env.d.ts
 
 # batch script progress
 scripts/.batch-progress.json
+
+# python
+__pycache__/
+*.pyc
