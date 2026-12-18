@@ -27,15 +27,10 @@ export default function LibraryPage() {
   const router = useRouter();
   const pathname = usePathname();
   const searchParams = useSearchParams();
-  const searchType = searchParams.get("type") === "tv" ? "tv" : "movie";
+  const type: LibraryType = searchParams.get("type") === "tv" ? "tv" : "movie";
 
   const [items, setItems] = useState<MediaCardProps[]>([]);
   const [loading, setLoading] = useState(true);
-  const [type, setType] = useState<LibraryType>(searchType);
-
-  useEffect(() => {
-    setType(searchType);
-  }, [searchType]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -73,7 +68,6 @@ export default function LibraryPage() {
       return;
     }
 
-    setType(nextType);
     const params = new URLSearchParams(searchParams.toString());
     params.set("type", nextType);
 

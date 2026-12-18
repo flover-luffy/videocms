@@ -123,7 +123,9 @@ export async function register() {
         );
       } else {
         try {
-          const { NodeSDK, tracing } = await import("@opentelemetry/sdk-node");
+          const { NodeSDK } = await import("@opentelemetry/sdk-node");
+          const { BatchSpanProcessor } =
+            await import("@opentelemetry/sdk-trace");
           const { OTLPTraceExporter } =
             await import("@opentelemetry/exporter-trace-otlp-http");
           const { getNodeAutoInstrumentations } =
@@ -132,8 +134,8 @@ export async function register() {
           const exporter = new OTLPTraceExporter({
             url: validatedEndpoint,
           });
-          const batchProcessor = new tracing.BatchSpanProcessor(exporter);
-          const redactingProcessor: import("@opentelemetry/sdk-trace-base").SpanProcessor =
+          const batchProcessor = new BatchSpanProcessor({ exporter });
+          const redactingProcessor: import("@opentelemetry/sdk-trace").SpanProcessor =
             {
               onStart(span, parentContext) {
                 batchProcessor.onStart(span, parentContext);

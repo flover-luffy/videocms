@@ -52,7 +52,26 @@ export default function RegisterPage() {
 
   useEffect(() => {
     const controller = new AbortController();
-    void fetchCaptcha(controller.signal);
+    const loadCaptcha = async () => {
+      try {
+        const response = await fetch("/api/auth/captcha", {
+          cache: "no-store",
+          signal: controller.signal,
+        });
+        const data = await response.json();
+        setCaptchaSvg(data.svg || null);
+      } catch (error) {
+        if (
+          controller.signal.aborted ||
+          (error instanceof Error && error.name === "AbortError")
+        ) {
+          return;
+        }
+        console.error("Failed to fetch captcha:", error);
+        setCaptchaSvg(null);
+      }
+    };
+    void loadCaptcha();
     return () => controller.abort();
   }, []);
 

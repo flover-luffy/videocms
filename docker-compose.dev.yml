@@ -31,7 +31,8 @@ services:
         condition: service_healthy
 
   db:
-    image: postgres:15-alpine
+    # 经 Docker Hub 2026-12-19 解析的 multi-arch index digest，更新需重新解析
+    image: postgres:15-alpine@sha256:9b8a3e9df409af98166c2faa940273f65a7a09fe4d5639c12027106aaaf3f8c1
     container_name: videocms_db_dev
     environment:
       - POSTGRES_USER=${POSTGRES_USER:-videocms}
@@ -51,7 +52,8 @@ services:
       start_period: 10s
 
   redis:
-    image: redis:7-alpine
+    # 经 Docker Hub 2026-12-19 解析的 multi-arch index digest，更新需重新解析
+    image: redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
     container_name: videocms_redis_dev
     environment:
       - REDIS_PASSWORD=${REDIS_PASSWORD:-dev_redis_password}

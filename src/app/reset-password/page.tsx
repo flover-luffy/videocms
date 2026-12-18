@@ -25,11 +25,8 @@ function ResetPasswordForm() {
   ];
   const isPasswordValid = passwordRules.every((rule) => rule.valid);
 
-  useEffect(() => {
-    if (!token) {
-      setErrorMsg("无效的重置链接，请重新发起找回密码流程。");
-    }
-  }, [token]);
+  const displayError =
+    errorMsg || (!token ? "无效的重置链接，请重新发起找回密码流程。" : "");
 
   useEffect(() => {
     if (!successMsg) {
@@ -168,8 +165,8 @@ function ResetPasswordForm() {
             />
           </div>
 
-          {errorMsg ? (
-            <p className="text-sm text-rose-300">{errorMsg}</p>
+          {displayError ? (
+            <p className="text-sm text-rose-300">{displayError}</p>
           ) : null}
 
           <button

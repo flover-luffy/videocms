@@ -1,5 +1,7 @@
 "use client";
 
+import { useRouter } from "next/navigation";
+
 /**
  * Next.js App Router 全局错误页面
  * 自动捕获同级及子级路由的运行时异常，展示友好错误 UI
@@ -11,6 +13,7 @@ export default function GlobalError({
   error: Error & { digest?: string };
   reset: () => void;
 }) {
+  const router = useRouter();
   return (
     <div
       style={{
@@ -83,7 +86,7 @@ export default function GlobalError({
         </button>
 
         <button
-          onClick={() => (window.location.href = "/")}
+          onClick={() => router.push("/")}
           style={{
             padding: "0.625rem 1.5rem",
             fontSize: "0.875rem",

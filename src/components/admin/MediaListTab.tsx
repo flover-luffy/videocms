@@ -43,8 +43,25 @@ export default function MediaListTab() {
   }, []);
 
   useEffect(() => {
-    loadMediaItems().catch(console.error);
-  }, [loadMediaItems]);
+    let active = true;
+    const initLoad = async () => {
+      try {
+        const res = await fetch("/api/series?limit=50");
+        if (!active) return;
+        if (res.ok) {
+          const data = await res.json();
+          if (active) setMediaItems(data.items);
+        }
+        if (active) setMediaLoaded(true);
+      } catch (err) {
+        console.error(err);
+      }
+    };
+    void initLoad();
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const handleEnrich = useCallback(async (seriesId: number) => {
     setEnrichingId(seriesId);

@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
 import { fetchWithCsrf } from "@/lib/fetch-client";
 import { toCssUrl } from "@/lib/utils";
@@ -38,11 +38,11 @@ export default function TmdbMatchModal({
   const [searching, setSearching] = useState(false);
   const [binding, setBinding] = useState<number | null>(null);
   const [error, setError] = useState("");
-  const [mounted, setMounted] = useState(false);
-
-  useEffect(() => {
-    setMounted(true);
-  }, []);
+  const mounted = useSyncExternalStore(
+    () => () => {},
+    () => true,
+    () => false,
+  );
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {

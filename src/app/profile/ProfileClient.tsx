@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import PageHero from "@/components/layout/PageHero";
 import PageLayout from "@/components/layout/PageLayout";
 import SectionHeading from "@/components/layout/SectionHeading";
@@ -14,6 +15,7 @@ interface ProfileUser {
 }
 
 export default function ProfilePage() {
+  const router = useRouter();
   const [user, setUser] = useState<ProfileUser | null>(null);
   const [favoritesCount, setFavoritesCount] = useState(0);
   const [historyCount, setHistoryCount] = useState(0);
@@ -60,7 +62,8 @@ export default function ProfilePage() {
     try {
       const res = await fetchWithCsrf("/api/auth/logout", { method: "POST" });
       if (res.ok) {
-        window.location.href = "/login";
+        router.push("/login");
+        router.refresh();
       }
     } catch (err) {
       console.error("退出失败:", err);

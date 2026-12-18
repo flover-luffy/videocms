@@ -113,6 +113,8 @@ const WatchTogether: React.FC<WatchTogetherProps> = ({
     roomRef.current = room;
   }, [room]);
 
+  const connectWsRef = useRef<((roomId: string) => void) | null>(null);
+
   // ── WebSocket 连接管理 ──────────────────────────
   const connectWs = useCallback(
     (roomId: string) => {
@@ -178,7 +180,7 @@ const WatchTogether: React.FC<WatchTogetherProps> = ({
           const delay = Math.min(1000 * 2 ** reconnectAttemptsRef.current, 16000);
           reconnectAttemptsRef.current++;
           reconnectTimerRef.current = setTimeout(() => {
-            connectWs(roomId);
+            connectWsRef.current?.(roomId);
           }, delay);
         }
       };
@@ -189,6 +191,10 @@ const WatchTogether: React.FC<WatchTogetherProps> = ({
     },
     [currentUserId, currentEmail],
   );
+
+  useEffect(() => {
+    connectWsRef.current = connectWs;
+  }, [connectWs]);
 
   const disconnectWs = useCallback(() => {
     reconnectAttemptsRef.current = 5; // 阻止自动重连

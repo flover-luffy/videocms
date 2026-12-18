@@ -145,32 +145,39 @@ const VideoPlayer = ({
   }, []);
 
   const isFetchingRef = useRef(false);
-  const fetchPlayData = useCallback(async () => {
-    if (isFetchingRef.current) return;
-    isFetchingRef.current = true;
-    setIsLoading(true);
-    setError(null);
-    try {
-      const res = await fetch(`/api/play/episode/${episodeId}`);
-      if (!res.ok) {
-        if (res.status === 401) throw new Error("会话已过期，请重新登录后继续播放");
-        if (res.status === 403) throw new Error("无权限访问此视频资源");
-        if (res.status === 404) throw new Error("视频资源不存在，可能已被删除");
-        throw new Error(`加载视频失败：服务器返回 ${res.status} 错误`);
-      }
-      const data = await res.json();
-      setVideoInfo(data);
-    } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : "无法加载视频资源，请稍后重试");
-    } finally {
-      setIsLoading(false);
-      isFetchingRef.current = false;
-    }
-  }, [episodeId]);
 
   useEffect(() => {
-    fetchPlayData();
-  }, [fetchPlayData]);
+    let active = true;
+    const loadPlayData = async () => {
+      if (isFetchingRef.current) return;
+      isFetchingRef.current = true;
+      setIsLoading(true);
+      setError(null);
+      try {
+        const res = await fetch(`/api/play/episode/${episodeId}`);
+        if (!active) return;
+        if (!res.ok) {
+          if (res.status === 401) throw new Error("会话已过期，请重新登录后继续播放");
+          if (res.status === 403) throw new Error("无权限访问此视频资源");
+          if (res.status === 404) throw new Error("视频资源不存在，可能已被删除");
+          throw new Error(`加载视频失败：服务器返回 ${res.status} 错误`);
+        }
+        const data = await res.json();
+        if (active) setVideoInfo(data);
+      } catch (err: unknown) {
+        if (active) {
+          setError(err instanceof Error ? err.message : "无法加载视频资源，请稍后重试");
+        }
+      } finally {
+        if (active) setIsLoading(false);
+        isFetchingRef.current = false;
+      }
+    };
+    void loadPlayData();
+    return () => {
+      active = false;
+    };
+  }, [episodeId]);
 
   // ── 加载弹幕数据 ──
   useEffect(() => {
@@ -542,7 +549,10 @@ const VideoPlayer = ({
     });
 
     art.on("video:play", () => setIsPlaying(true));
-    art.on("video:pause", () => setIsPlaying(false));
+    art.on("video:pause", () => {
+      setIsPlaying(false);
+      setShowControls(true);
+    });
     art.on("video:timeupdate", () => {
       const nextTime = art.currentTime;
       if (
@@ -742,15 +752,24 @@ const VideoPlayer = ({
   }, [stopSeeking]);
 
   useEffect(() => {
-    if (isPlaying) {
-      scheduleHideControls();
-    } else {
-      setShowControls(true);
+    if (!isPlaying) {
+      if (controlsTimerRef.current) clearTimeout(controlsTimerRef.current);
+      return;
     }
+    if (controlsTimerRef.current) clearTimeout(controlsTimerRef.current);
+    controlsTimerRef.current = setTimeout(() => {
+      if (
+        isPlayingRef.current &&
+        !showSettingsRef.current &&
+        !isSeekingRef.current
+      ) {
+        setShowControls(false);
+      }
+    }, 2600);
     return () => {
       if (controlsTimerRef.current) clearTimeout(controlsTimerRef.current);
     };
-  }, [isPlaying, scheduleHideControls]);
+  }, [isPlaying]);
 
   useEffect(() => {
     return () => {
@@ -1106,11 +1125,14 @@ const VideoPlayer = ({
 
           {!isLoading && !error && (
             <motion.div
-              className={`absolute inset-x-0 bottom-0 flex flex-col justify-end z-[110] ${showControls ? "pointer-events-auto" : "pointer-events-none"}`}
+              className={`absolute inset-x-0 bottom-0 flex flex-col justify-end z-[110] ${!isPlaying || showControls ? "pointer-events-auto" : "pointer-events-none"}`}
               animate={
                 reduceMotion
-                  ? { opacity: showControls ? 1 : 0 }
-                  : { opacity: showControls ? 1 : 0, y: showControls ? 0 : 20 }
+                  ? { opacity: !isPlaying || showControls ? 1 : 0 }
+                  : {
+                      opacity: !isPlaying || showControls ? 1 : 0,
+                      y: !isPlaying || showControls ? 0 : 20,
+                    }
               }
               transition={
                 reduceMotion

@@ -1,7 +1,8 @@
 # syntax=docker/dockerfile:1.7
 
-# 可通过 --build-arg NODE_BASE_IMAGE=node:22-slim@sha256:<digest> 锁定基础镜像摘要
-ARG NODE_BASE_IMAGE=node:22-slim
+# 经 Docker Hub 2026-12-19 解析的 multi-arch index digest，更新需重新解析
+# 可通过 --build-arg NODE_BASE_IMAGE=node:22-slim@sha256:<digest> 覆盖基础镜像摘要
+ARG NODE_BASE_IMAGE=node:22-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070
 
 # ---------- 阶段 1：基础环境 ----------
 FROM ${NODE_BASE_IMAGE} AS base
