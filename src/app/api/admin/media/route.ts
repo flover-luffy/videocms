@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
 import { withApiHandler } from "@/lib/api-handler";
 import { requireAdmin } from "@/lib/auth/require-auth";
+import { AuditAction, AuditLogger } from "@/lib/audit-logger";
+import { getClientIp } from "@/lib/server-utils";
 import { logger } from "@/lib/logger";
 
 /**
@@ -9,7 +11,7 @@ import { logger } from "@/lib/logger";
  * 清空所有 Series, Episode, Subtitle 等关联数据。
  */
 export const DELETE = withApiHandler(async (request: NextRequest) => {
-  await requireAdmin(request);
+  const admin = await requireAdmin(request);
   // 强制确认机制：防止 CSRF 或 脚本误删
   const body = await request.json().catch(() => ({}));
   if (body.confirm !== "delete-all-resources") {
@@ -24,7 +26,15 @@ export const DELETE = withApiHandler(async (request: NextRequest) => {
 
   try {
     // SQLite 下最简单的全表清空方式
-    await prisma.series.deleteMany({});
+    const deleted = await prisma.series.deleteMany({});
+    await AuditLogger.logAdminAction(
+      AuditAction.ADMIN_DELETE_ALL_MEDIA,
+      admin.userId,
+      getClientIp(request),
+      "series",
+      undefined,
+      { deletedCount: deleted.count },
+    );
     // 由于 Cascade，Episode 等会自动删除
     return NextResponse.json({ success: true, message: "所有影视资源已清空" });
   } catch (error) {

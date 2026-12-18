@@ -1,56 +1,70 @@
 name: Security Scan
 
+# 默认最小权限：所有 job 仅按需显式声明权限
+permissions: {}
+
 on:
   push:
-    branches: [ main, develop ]
+    branches: [ main, master, develop ]
   pull_request:
-    branches: [ main, develop ]
+    branches: [ main, master, develop ]
   schedule:
     # 每周一凌晨 2 点运行
     - cron: '0 2 * * 1'
 
 jobs:
   npm-audit:
-    name: NPM Audit
+    name: NPM Audit & Lockfile Integrity
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
+      # 建议在 CI 中通过 Dependabot/Renovate 将下列官方 Action 锁定为 40 位 Commit SHA
       - uses: actions/checkout@v4
-      
+
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: '20'
-          
-      - name: Install dependencies
-        run: npm ci
-        
-      - name: Run npm audit
-        run: npm audit --audit-level=moderate
-        continue-on-error: true
-        
+          node-version: '22'
+
+      - name: Verify package-lock.json integrity & registry
+        run: |
+          node -e '
+            const fs = require("fs");
+            const lock = JSON.parse(fs.readFileSync("package-lock.json", "utf8"));
+            const bad = [];
+            for (const [pkg, meta] of Object.entries(lock.packages || {})) {
+              if (!pkg || meta.link) continue;
+              if (!meta.integrity || !meta.integrity.startsWith("sha512-")) {
+                bad.push(`${pkg}: missing sha512 integrity`);
+              }
+              if (meta.resolved && !meta.resolved.startsWith("https://registry.npmjs.org/")) {
+                bad.push(`${pkg}: unexpected registry ${meta.resolved}`);
+              }
+            }
+            if (bad.length > 0) {
+              console.error("Lockfile integrity check failed:\n" + bad.join("\n"));
+              process.exit(1);
+            }
+            console.log("Lockfile integrity check passed.");
+          '
+
+      - name: Install dependencies (frozen lockfile, scripts disabled)
+        run: npm ci --ignore-scripts
+
       - name: Generate audit report
-        run: npm audit --json > npm-audit-report.json
-        continue-on-error: true
-        
+        if: always()
+        run: npm audit --omit=dev --json > npm-audit-report.json || true
+
       - name: Upload audit report
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: npm-audit-report
           path: npm-audit-report.json
 
-  snyk-scan:
-    name: Snyk Security Scan
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      
-      - name: Run Snyk to check for vulnerabilities
-        uses: snyk/actions/node@master
-        continue-on-error: true
-        env:
-          SNYK_TOKEN: ${{ secrets.SNYK_TOKEN }}
-        with:
-          args: --severity-threshold=high
+      - name: Enforce high/critical vulnerability gate
+        run: npm audit --omit=dev --audit-level=high
 
   codeql-analysis:
     name: CodeQL Analysis
@@ -59,59 +73,60 @@ jobs:
       actions: read
       contents: read
       security-events: write
-    
+
     strategy:
       fail-fast: false
       matrix:
         language: [ 'javascript', 'typescript' ]
-    
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
-      
+
       - name: Initialize CodeQL
         uses: github/codeql-action/init@v3
         with:
           languages: ${{ matrix.language }}
           queries: security-extended,security-and-quality
-      
+
       - name: Autobuild
         uses: github/codeql-action/autobuild@v3
-      
+
       - name: Perform CodeQL Analysis
         uses: github/codeql-action/analyze@v3
         with:
           category: "/language:${{matrix.language}}"
 
   eslint-security:
-    name: ESLint Security Plugin
+    name: ESLint Security Check
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v4
-      
+
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: '20'
-          
-      - name: Install dependencies
-        run: npm ci
-        
-      - name: Install ESLint security plugins
-        run: npm install --save-dev eslint-plugin-security eslint-plugin-no-secrets
-        
-      - name: Run ESLint with security rules
-        run: npx eslint . --ext .js,.jsx,.ts,.tsx --max-warnings 0
-        continue-on-error: true
+          node-version: '22'
+
+      - name: Install dependencies (frozen lockfile, scripts disabled)
+        run: npm ci --ignore-scripts
+
+      - name: Run ESLint
+        run: npx eslint . --max-warnings 0
 
   dependency-review:
     name: Dependency Review
     runs-on: ubuntu-latest
     if: github.event_name == 'pull_request'
+    permissions:
+      contents: read
+      pull-requests: write
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
-      
+
       - name: Dependency Review
         uses: actions/dependency-review-action@v4
         with:

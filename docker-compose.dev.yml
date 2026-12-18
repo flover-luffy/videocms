@@ -8,8 +8,8 @@ services:
       target: deps
     container_name: videocms_app_dev
     ports:
-      - "3000:3000"
-      - "3010:3010"
+      - "127.0.0.1:3000:3000"
+      - "127.0.0.1:3010:3010"
     volumes:
       - .:/app
       - /app/node_modules
@@ -19,9 +19,11 @@ services:
     environment:
       - NODE_ENV=development
       - DATABASE_URL=postgresql://${POSTGRES_USER:-videocms}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}@db:5432/${POSTGRES_DB:-videocms}?connection_limit=5
-      - REDIS_URL=redis://redis:6379/0
+      - REDIS_URL=redis://:${REDIS_PASSWORD:-dev_redis_password}@redis:6379/0
       - NEXT_TELEMETRY_DISABLED=1
     command: ["sh", "-c", "npx prisma generate && npm run dev:turbo || npm run dev"]
+    security_opt:
+      - no-new-privileges:true
     depends_on:
       db:
         condition: service_healthy
@@ -37,9 +39,11 @@ services:
       - POSTGRES_DB=${POSTGRES_DB:-videocms}
       - TZ=Asia/Shanghai
     ports:
-      - "54321:5432"
+      - "127.0.0.1:54321:5432"
     volumes:
       - pgdata_dev:/var/lib/postgresql/data
+    security_opt:
+      - no-new-privileges:true
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
       interval: 10s
@@ -49,13 +53,22 @@ services:
   redis:
     image: redis:7-alpine
     container_name: videocms_redis_dev
+    environment:
+      - REDIS_PASSWORD=${REDIS_PASSWORD:-dev_redis_password}
     ports:
-      - "63790:6379"
+      - "127.0.0.1:63790:6379"
     volumes:
       - redisdata_dev:/data
-    command: ["redis-server", "--save", "60", "1", "--loglevel", "warning"]
+    command:
+      [
+        "sh",
+        "-c",
+        "umask 077 && ESCAPED_PASS=$$(printf '%s' \"$${REDIS_PASSWORD}\" | sed 's/\\\\/\\\\\\\\/g; s/\"/\\\\\"/g') && printf 'save 60 1\\nloglevel warning\\nrequirepass \"%s\"\\n' \"$${ESCAPED_PASS}\" > /tmp/redis.conf && exec redis-server /tmp/redis.conf",
+      ]
+    security_opt:
+      - no-new-privileges:true
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
+      test: ["CMD-SHELL", "REDISCLI_AUTH=\"$${REDIS_PASSWORD}\" redis-cli ping | grep -q PONG"]
       interval: 5s
       timeout: 3s
       retries: 5

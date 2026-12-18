@@ -9,6 +9,8 @@ import { setAuthCookies } from "@/lib/auth/cookies";
 import { CsrfProtection } from "@/lib/csrf-protection";
 import { createRateLimiter, RATE_LIMITS } from "@/lib/rate-limit";
 import { atomicFixedWindowIncrement, resetFixedWindow } from "@/lib/cache";
+import { AuditAction, AuditLogger } from "@/lib/audit-logger";
+import { getClientIp } from "@/lib/server-utils";
 import { logger } from "@/lib/logger";
 
 const rateLimiter = createRateLimiter(RATE_LIMITS.auth);
@@ -124,6 +126,16 @@ export const POST = withApiHandler(async (request: NextRequest) => {
     // 6. 统一写入双 Token HttpOnly Cookie（与 login 行为一致）并轮换会话绑定 CSRF Cookie
     setAuthCookies(res, { accessToken, refreshToken });
     await CsrfProtection.setCsrfCookie(res, `u:${newUser.id}`);
+
+    await AuditLogger.log({
+      action: AuditAction.USER_REGISTER,
+      userId: newUser.id,
+      userEmail: newUser.email,
+      ipAddress: getClientIp(request),
+      resourceType: "user",
+      resourceId: newUser.id,
+      status: "success",
+    });
 
     return res;
   } catch (error) {

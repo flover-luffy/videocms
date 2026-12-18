@@ -4,6 +4,8 @@ import { withApiHandler } from "@/lib/api-handler";
 import { requireAdmin } from "@/lib/auth/require-auth";
 import { logger } from "@/lib/logger";
 import { parsePositiveIntId } from "@/lib/validation";
+import { AuditAction, AuditLogger } from "@/lib/audit-logger";
+import { getClientIp } from "@/lib/server-utils";
 
 /**
  * DELETE /api/admin/media/[id]
@@ -15,7 +17,7 @@ export const DELETE = withApiHandler(
     request: NextRequest,
     context: { params: Promise<{ id: string }> },
   ) => {
-    await requireAdmin(request);
+    const admin = await requireAdmin(request);
     const { id } = await context.params;
     const seriesId = parsePositiveIntId(id);
 
@@ -42,6 +44,14 @@ export const DELETE = withApiHandler(
       await prisma.series.delete({
         where: { id: seriesId },
       });
+
+      await AuditLogger.logAdminAction(
+        AuditAction.ADMIN_DELETE_SERIES,
+        admin.userId,
+        getClientIp(request),
+        "series",
+        seriesId,
+      );
 
       return NextResponse.json({ success: true });
     } catch (error) {

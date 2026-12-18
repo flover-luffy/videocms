@@ -3,17 +3,29 @@ import { AppError } from "@/lib/errors";
 import { verifyToken } from "@/lib/auth/jwt";
 import { getRequestAuthToken } from "@/lib/auth/request-token";
 import { prisma } from "@/lib/db";
+import { AuditLogger } from "@/lib/audit-logger";
+import { getClientIp } from "@/lib/server-utils";
 import type { JwtPayload } from "@/types";
+
+function recordUnauthorized(request: NextRequest, userId?: number): void {
+  void AuditLogger.logUnauthorizedAccess(
+    getClientIp(request),
+    request.nextUrl.pathname,
+    userId,
+  );
+}
 
 export async function requireUser(request: NextRequest): Promise<JwtPayload> {
   const token = getRequestAuthToken(request);
 
   if (!token) {
+    recordUnauthorized(request);
     throw AppError.unauthorized("Unauthorized");
   }
 
   const payload = await verifyToken(token);
   if (!payload) {
+    recordUnauthorized(request);
     throw AppError.unauthorized("Invalid or expired token");
   }
 
@@ -23,6 +35,7 @@ export async function requireUser(request: NextRequest): Promise<JwtPayload> {
 export async function requireAdmin(request: NextRequest): Promise<JwtPayload> {
   const payload = await requireUser(request);
   if (payload.role !== "admin") {
+    recordUnauthorized(request, payload.userId);
     throw AppError.forbidden("Insufficient permissions");
   }
 
@@ -33,10 +46,12 @@ export async function requireAdmin(request: NextRequest): Promise<JwtPayload> {
   });
 
   if (!user) {
+    recordUnauthorized(request, payload.userId);
     throw AppError.unauthorized("User no longer exists");
   }
 
   if (user.role !== "admin") {
+    recordUnauthorized(request, payload.userId);
     throw AppError.forbidden("Insufficient permissions");
   }
 

@@ -14,6 +14,8 @@ import { API_TIMEOUT_CONFIG } from "@/config";
 import { requireAdmin } from "@/lib/auth/require-auth";
 import { enforceIdempotency } from "@/lib/idempotency";
 import { withDistributedLock } from "@/lib/cache";
+import { AuditAction, AuditLogger } from "@/lib/audit-logger";
+import { getClientIp } from "@/lib/server-utils";
 
 export const POST = withApiHandler(
   async (request: NextRequest) => {
@@ -73,6 +75,15 @@ export const POST = withApiHandler(
               { status: 429 },
             );
           }
+
+          await AuditLogger.logAdminAction(
+            AuditAction.ADMIN_IMPORT_MEDIA,
+            admin.userId,
+            getClientIp(request),
+            "openlist_config",
+            configId,
+            { path, title: title ?? null },
+          );
 
           return NextResponse.json(importResult);
         } finally {

@@ -1,61 +1,53 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
+import logger from "@/lib/logger";
 
 export const dynamic = "force-dynamic";
 
-interface HealthCheck {
+interface PublicHealthResponse {
   status: "healthy" | "unhealthy";
   timestamp: string;
-  checks: {
-    database: { status: "up" | "down"; latency?: number };
-    memory: { status: "ok" | "warning"; usage: number; limit: number };
-  };
+}
+
+// 短时缓存数据库探活结果（3 秒），防止高频访问 /api/health 放大数据库查询压力
+const HEALTH_CACHE_TTL_MS = 3000;
+let cachedDbHealthy: { ok: boolean; expiresAt: number } | null = null;
+
+async function isDatabaseHealthy(): Promise<boolean> {
+  const now = Date.now();
+  if (cachedDbHealthy && now < cachedDbHealthy.expiresAt) {
+    return cachedDbHealthy.ok;
+  }
+
+  try {
+    await prisma.$queryRaw`SELECT 1`;
+    cachedDbHealthy = { ok: true, expiresAt: now + HEALTH_CACHE_TTL_MS };
+    return true;
+  } catch (err) {
+    logger.error("[Health] 数据库检查失败:", err);
+    cachedDbHealthy = { ok: false, expiresAt: now + HEALTH_CACHE_TTL_MS };
+    return false;
+  }
 }
 
 /**
- * 健康检查端点
+ * 公开健康检查端点
  * GET /api/health
+ * 仅返回最小化存活状态，不向匿名请求泄露内存水位、DB 延迟或内部异常细节。
  */
-export async function GET(): Promise<NextResponse<HealthCheck>> {
-  const checks: HealthCheck["checks"] = {
-    database: { status: "down" },
-    memory: { status: "ok", usage: 0, limit: 0 },
-  };
+export async function GET(): Promise<NextResponse<PublicHealthResponse>> {
+  const dbHealthy = await isDatabaseHealthy();
+  const overallStatus: PublicHealthResponse["status"] = dbHealthy
+    ? "healthy"
+    : "unhealthy";
 
-  // 检查数据库连接
-  try {
-    const dbStart = Date.now();
-    await prisma.$queryRaw`SELECT 1`;
-    checks.database = {
-      status: "up",
-      latency: Date.now() - dbStart,
-    };
-  } catch (err) {
-    console.error("[Health] 数据库检查失败:", err);
-    checks.database = { status: "down" };
-  }
-
-  // 检查内存使用
-  const memUsage = process.memoryUsage();
-  const heapUsed = memUsage.heapUsed / 1024 / 1024; // MB
-  const heapTotal = memUsage.heapTotal / 1024 / 1024; // MB
-  // 只有当 heapUsed 接近 heapTotal 且 RSS 已经很大时才报 warning
-  // 或者简单化：内存 warning 不应直接导致 503，除非数据库挂了
-  checks.memory = {
-    status: heapUsed / heapTotal > 0.95 ? "warning" : "ok",
-    usage: Math.round(heapUsed),
-    limit: Math.round(heapTotal),
-  };
-
-  const overallStatus =
-    checks.database.status === "up" ? "healthy" : "unhealthy";
-
-  const response: HealthCheck = {
+  const response: PublicHealthResponse = {
     status: overallStatus,
     timestamp: new Date().toISOString(),
-    checks,
   };
 
-  const statusCode = overallStatus === "healthy" ? 200 : 503;
-  return NextResponse.json(response, { status: statusCode });
+  return NextResponse.json(response, {
+    status: overallStatus === "healthy" ? 200 : 503,
+    headers: { "Cache-Control": "no-store, max-age=0" },
+  });
 }

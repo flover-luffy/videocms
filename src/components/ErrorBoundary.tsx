@@ -57,7 +57,9 @@ export class ErrorBoundary extends Component<Props, State> {
               出错了
             </h1>
             <p className="text-gray-400 mb-6">
-              {this.state.error?.message || '应用遇到了一个错误'}
+              {process.env.NODE_ENV === "development"
+                ? this.state.error?.message || "应用遇到了一个错误"
+                : "应用遇到了一个错误，请刷新页面重试"}
             </p>
             <button
               onClick={() => window.location.reload()}

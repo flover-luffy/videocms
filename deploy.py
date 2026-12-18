@@ -3,6 +3,7 @@ import shlex
 import sys
 import io
 import tarfile
+import tempfile
 import time
 
 if sys.stdout.encoding and sys.stdout.encoding.lower() != 'utf-8':
@@ -13,9 +14,14 @@ import paramiko
 from dotenv import load_dotenv
 from scp import SCPClient
 
-load_dotenv()
-
 ENV_FILE = ".env"
+DEPLOY_ENV_FILE = ".env.deploy"
+
+# 优先加载本地专用部署配置 .env.deploy（绝不上传至远端），再加载应用配置 .env
+if os.path.exists(DEPLOY_ENV_FILE):
+    load_dotenv(DEPLOY_ENV_FILE, override=False)
+load_dotenv(ENV_FILE, override=False)
+
 REMOTE_DEPLOY_DIR = os.getenv("DEPLOY_REMOTE_DIR", "videocms-deploy")
 SOURCE_TAR = "videocms_source.tar.gz"
 COMPOSE_PROJECT = "videocms"
@@ -23,6 +29,10 @@ APP_SERVICE = "app"
 APP_CONTAINER = "videocms_app"
 HEALTH_TIMEOUT_SECONDS = 180
 HEALTH_POLL_INTERVAL_SECONDS = 5
+
+# 这些键属于本地部署控制凭据，严禁同步上传到远端服务器 .env
+LOCAL_ONLY_ENV_PREFIXES = ("DEPLOY_",)
+LOCAL_ONLY_ENV_KEYS = {"DEPLOY_SERVER_IP", "DEPLOY_SERVER_USER", "DEPLOY_SERVER_PASS", "DEPLOY_SSH_KEY_PATH", "DEPLOY_SSH_KEY_PASSPHRASE", "DEPLOY_ALLOW_UNKNOWN_HOST", "DEPLOY_REMOTE_DIR", "DEPLOY_RUN_SEED"}
 
 REQUIRED_ENV_VARS = (
     "DEPLOY_SERVER_IP",
@@ -45,9 +55,12 @@ EXCLUDE_DIRS = {
     "node_modules",
     "prisma/migrations/node_modules",
     "test-results",
+    "runtime-deps",
+    "runtime-src",
 }
 EXCLUDE_FILES = {
     ENV_FILE,
+    DEPLOY_ENV_FILE,
     SOURCE_TAR,
     ".DS_Store",
     ".env.example",
@@ -56,7 +69,7 @@ EXCLUDE_FILES = {
     "test-output.txt",
     "test_connection.py",
 }
-EXCLUDE_SUFFIXES = (".tsbuildinfo",)
+EXCLUDE_SUFFIXES = (".tsbuildinfo", ".pem", ".key", ".p12", ".pfx", ".crt")
 
 
 class DeploymentError(RuntimeError):
@@ -112,15 +125,72 @@ def validate_environment(env=None, env_file_path=ENV_FILE):
     allow_unknown_host = (
         env.get("DEPLOY_ALLOW_UNKNOWN_HOST", "").strip().lower() == "true"
     )
+    run_seed = env.get("DEPLOY_RUN_SEED", "").strip().lower() == "true"
+    server_pass = env.get("DEPLOY_SERVER_PASS", "").strip() or None
+    resolved_key_path = (
+        ssh_key_path if ssh_key_path and os.path.exists(ssh_key_path) else None
+    )
+
+    if server_pass and not resolved_key_path:
+        print_step(
+            "WARNING: Using SSH password authentication. Prefer DEPLOY_SSH_KEY_PATH or SSH Agent in .env.deploy."
+        )
 
     return {
         "server_ip": env["DEPLOY_SERVER_IP"].strip(),
         "server_user": server_user,
-        "server_pass": env.get("DEPLOY_SERVER_PASS", "").strip() or None,
-        "ssh_key_path": ssh_key_path if ssh_key_path and os.path.exists(ssh_key_path) else None,
+        "server_pass": server_pass,
+        "ssh_key_path": resolved_key_path,
         "ssh_key_passphrase": env.get("DEPLOY_SSH_KEY_PASSPHRASE", "").strip() or None,
         "allow_unknown_host": allow_unknown_host,
+        "run_seed": run_seed,
     }
+
+
+def sanitize_env_file_for_remote(env_file_path, *, include_admin_password=False):
+    """
+    从本地 .env 中剔除部署凭据（DEPLOY_*）及非必需的初始明文密码（ADMIN_PASSWORD），
+    返回经过脱敏的临时文件路径（权限 0600），调用方需负责清理。
+    """
+    sanitized_lines = []
+    stripped_keys = []
+
+    with open(env_file_path, "r", encoding="utf-8") as src:
+        for raw_line in src:
+            stripped = raw_line.strip()
+            if not stripped or stripped.startswith("#") or "=" not in stripped:
+                sanitized_lines.append(raw_line)
+                continue
+
+            key = stripped.split("=", 1)[0].strip()
+            if key.startswith("export "):
+                key = key[len("export "):].strip()
+
+            is_local_only = key in LOCAL_ONLY_ENV_KEYS or any(
+                key.startswith(prefix) for prefix in LOCAL_ONLY_ENV_PREFIXES
+            )
+            is_seed_only = (key == "ADMIN_PASSWORD") and not include_admin_password
+
+            if is_local_only or is_seed_only:
+                stripped_keys.append(key)
+                continue
+
+            sanitized_lines.append(raw_line)
+
+    fd, tmp_path = tempfile.mkstemp(prefix="videocms_remote_env_", suffix=".env")
+    try:
+        try:
+            os.chmod(tmp_path, 0o600)
+        except OSError:
+            pass
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as dst:
+            dst.writelines(sanitized_lines)
+    except Exception:
+        if os.path.exists(tmp_path):
+            os.remove(tmp_path)
+        raise
+
+    return tmp_path, stripped_keys
 
 
 def should_exclude_tarinfo(tarinfo):
@@ -132,7 +202,10 @@ def should_exclude_tarinfo(tarinfo):
     basename = parts[-1]
     if basename in EXCLUDE_FILES or basename in EXCLUDE_DIRS:
         return True
-    if basename.endswith(EXCLUDE_SUFFIXES):
+    # 排除全部 .env* 变体（如 .env.production / .env.staging / .env.deploy / .env.bak）
+    if basename == ".env" or basename.startswith(".env."):
+        return True
+    if basename.lower().endswith(EXCLUDE_SUFFIXES):
         return True
     if any(part in EXCLUDE_DIRS for part in parts):
         return True
@@ -279,10 +352,21 @@ def main():
     server_ip = None
     stack_started = False
     deployment_succeeded = False
+    sanitized_env_path = None
 
     try:
         config = validate_environment()
         server_ip = config["server_ip"]
+
+        sanitized_env_path, stripped_keys = sanitize_env_file_for_remote(
+            ENV_FILE,
+            include_admin_password=config["run_seed"],
+        )
+        if stripped_keys:
+            print_step(
+                "Stripped local-only keys before remote upload: "
+                + ", ".join(sorted(set(stripped_keys)))
+            )
 
         make_tarfile(SOURCE_TAR, ".")
 
@@ -314,16 +398,25 @@ def main():
 
         run_remote_command(
             ssh,
-            f"mkdir -p {shlex.quote(REMOTE_DEPLOY_DIR)}",
-            description="Preparing remote deployment directory...",
+            f"umask 077 && mkdir -p {shlex.quote(REMOTE_DEPLOY_DIR)} && "
+            f"chmod 700 {shlex.quote(REMOTE_DEPLOY_DIR)} && "
+            f"touch {shlex.quote(REMOTE_DEPLOY_DIR)}/.env && "
+            f"chmod 600 {shlex.quote(REMOTE_DEPLOY_DIR)}/.env",
+            description="Preparing remote deployment directory with restricted permissions...",
         )
 
         with SCPClient(ssh.get_transport(), progress=progress_callback) as scp:
             print_step("Uploading deployment bundle...")
             scp.put(SOURCE_TAR, remote_path=REMOTE_DEPLOY_DIR)
-            scp.put(ENV_FILE, remote_path=REMOTE_DEPLOY_DIR)
-            print("\n  > Synced .env")
+            scp.put(sanitized_env_path, remote_path=f"{REMOTE_DEPLOY_DIR}/.env")
+            print("\n  > Synced sanitized .env")
             print_success("Upload completed")
+
+        run_remote_command(
+            ssh,
+            cd_remote("chmod 600 .env"),
+            description="Enforcing 0600 permissions on remote .env...",
+        )
 
         # 清理远端旧源码，避免上次残留的文件污染本次构建
         run_remote_command(
@@ -388,14 +481,19 @@ def main():
 
         wait_for_app_health(ssh)
 
-        run_remote_command(
-            ssh,
-            cd_remote(
-                f"docker compose -p {COMPOSE_PROJECT} exec -T {APP_SERVICE} npx prisma db seed"
-            ),
-            description="Running database seed...",
-            stream=True,
-        )
+        if config["run_seed"]:
+            run_remote_command(
+                ssh,
+                cd_remote(
+                    f"docker compose -p {COMPOSE_PROJECT} exec -T {APP_SERVICE} npx prisma db seed"
+                ),
+                description="Running database seed (DEPLOY_RUN_SEED=true)...",
+                stream=True,
+            )
+        else:
+            print_step(
+                "Skipping database seed (set DEPLOY_RUN_SEED=true on initial setup if needed)."
+            )
         print_success("Remote deployment completed")
 
         run_remote_command(
@@ -419,6 +517,8 @@ def main():
     finally:
         if ssh is not None:
             ssh.close()
+        if sanitized_env_path and os.path.exists(sanitized_env_path):
+            os.remove(sanitized_env_path)
         if os.path.exists(SOURCE_TAR):
             os.remove(SOURCE_TAR)
             print_success("Removed local temporary source archive")

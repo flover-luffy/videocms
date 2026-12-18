@@ -69,10 +69,10 @@ export const GET = withApiHandler(
 
     const config = episode.series.openlistConfig;
 
-    // 解密 token（如果已加密）
-    const { decrypt, isEncrypted } = await import("@/lib/encryption");
+    // 异步解密 token（使用线程池 PBKDF2 与短 TTL 缓存，避免阻塞事件循环）
+    const { decryptAsync, isEncrypted } = await import("@/lib/encryption");
     const decryptedToken = isEncrypted(config.token)
-      ? decrypt(config.token)
+      ? await decryptAsync(config.token)
       : config.token;
     const client = createOpenListClient(config.host, decryptedToken);
 

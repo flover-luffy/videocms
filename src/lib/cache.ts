@@ -7,7 +7,15 @@ import logger from "@/lib/logger";
  */
 import { LRUCache } from "lru-cache";
 import Redis from "ioredis";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+
+/**
+ * 对缓存键进行不可逆短摘要格式化，禁止在错误/告警日志中输出原始业务 key（如 JWT/邮箱等）
+ */
+export function formatCacheKeyForLog(namespace: string, key: string): string {
+  const digest = createHash("sha256").update(key).digest("hex").slice(0, 12);
+  return `${namespace}#${digest}`;
+}
 
 // 缓存接口定义，确保两种实现对外暴露相同的 API
 export interface ICache<T extends object> {
@@ -128,10 +136,15 @@ class MemoryCache<T extends object> implements ICache<T>, ISyncCache<T> {
     } catch (error) {
       const staleValue = this.cache.get(key, { allowStale: true });
       if (staleValue !== undefined) {
-        console.warn(`[Cache:Memory] 上游请求失败，使用陈旧缓存兜底: ${key}`);
+        console.warn(
+          `[Cache:Memory] 上游请求失败，使用陈旧缓存兜底: ${formatCacheKeyForLog("memory", key)}`,
+        );
         return staleValue;
       }
-      console.error(`[Cache:Memory] 上游请求失败且无缓存可兜底: ${key}`, error);
+      console.error(
+        `[Cache:Memory] 上游请求失败且无缓存可兜底: ${formatCacheKeyForLog("memory", key)}`,
+        error,
+      );
       return null;
     }
   }
@@ -251,7 +264,10 @@ class RedisCache<T extends object> implements ICache<T> {
       const data = await this.client.get(this.getKey(key));
       return data ? JSON.parse(data) : null;
     } catch (err) {
-      console.error(`[Cache:Redis] get 失败: ${key}`, err);
+      console.error(
+        `[Cache:Redis] get 失败: ${formatCacheKeyForLog(this.prefix, key)}`,
+        err,
+      );
       return null;
     }
   }
@@ -270,7 +286,10 @@ class RedisCache<T extends object> implements ICache<T> {
         await this.client.set(`${this.getKey(key)}:stale`, serialized, "EX", staleTTL);
       }
     } catch (err) {
-      console.error(`[Cache:Redis] set 失败: ${key}`, err);
+      console.error(
+        `[Cache:Redis] set 失败: ${formatCacheKeyForLog(this.prefix, key)}`,
+        err,
+      );
     }
   }
 
@@ -293,7 +312,10 @@ class RedisCache<T extends object> implements ICache<T> {
       );
       return result === "OK";
     } catch (err) {
-      console.error(`[Cache:Redis] setIfAbsent 失败: ${key}`, err);
+      console.error(
+        `[Cache:Redis] setIfAbsent 失败: ${formatCacheKeyForLog(this.prefix, key)}`,
+        err,
+      );
       throw err;
     }
   }
@@ -304,7 +326,10 @@ class RedisCache<T extends object> implements ICache<T> {
       await this.client.del(`${this.getKey(key)}:stale`);
       return count > 0;
     } catch (err) {
-      console.error(`[Cache:Redis] delete 失败: ${key}`, err);
+      console.error(
+        `[Cache:Redis] delete 失败: ${formatCacheKeyForLog(this.prefix, key)}`,
+        err,
+      );
       return false;
     }
   }
@@ -364,14 +389,19 @@ class RedisCache<T extends object> implements ICache<T> {
       try {
         const staleData = await this.client.get(`${this.getKey(key)}:stale`);
         if (staleData) {
-          console.warn(`[Cache:Redis] 上游请求失败，使用陈旧缓存兜底: ${key}`);
+          console.warn(
+            `[Cache:Redis] 上游请求失败，使用陈旧缓存兜底: ${formatCacheKeyForLog(this.prefix, key)}`,
+          );
           return JSON.parse(staleData);
         }
       } catch (err) {
         console.error("[Cache:Redis] 兜底获取失败", err);
       }
 
-      console.error(`[Cache:Redis] 上游请求失败且无缓存可兜底: ${key}`, error);
+      console.error(
+        `[Cache:Redis] 上游请求失败且无缓存可兜底: ${formatCacheKeyForLog(this.prefix, key)}`,
+        error,
+      );
       return null;
     }
   }

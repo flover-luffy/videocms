@@ -7,6 +7,8 @@ import { invalidateAllUserTokens } from "@/lib/auth/token-blacklist";
 import { createRateLimiter, RATE_LIMITS } from "@/lib/rate-limit";
 import { createHash } from "node:crypto";
 import { AppError } from "@/lib/errors";
+import { AuditAction, AuditLogger } from "@/lib/audit-logger";
+import { getClientIp } from "@/lib/server-utils";
 
 const rateLimiter = createRateLimiter(RATE_LIMITS.auth);
 
@@ -83,6 +85,15 @@ export const POST = withApiHandler(async (request: NextRequest) => {
 
   // 使该用户的所有旧 token 失效（强制重新登录）
   await invalidateAllUserTokens(userId);
+
+  await AuditLogger.log({
+    action: AuditAction.USER_PASSWORD_RESET,
+    userId,
+    ipAddress: getClientIp(request),
+    resourceType: "user",
+    resourceId: userId,
+    status: "success",
+  });
 
   return NextResponse.json({
     success: true,

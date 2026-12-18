@@ -11,8 +11,9 @@ services:
         - app_env
     container_name: videocms_app
     ports:
-      - "3001:3000"
-      - "3010:3010"  # 一起看 WebSocket 端口
+      # 默认仅绑定本机回环地址，由宿主机 Nginx/反代统一提供 HTTPS/WSS 入口
+      - "${APP_BIND_HOST:-127.0.0.1}:3001:3000"
+      - "${APP_BIND_HOST:-127.0.0.1}:3010:3010"  # 一起看 WebSocket 端口
     volumes:
       - backups:/app/backups
     env_file:
@@ -32,8 +33,19 @@ services:
       redis:
         condition: service_healthy
     restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    pids_limit: 256
     healthcheck:
-      test: [ "CMD", "curl", "-f", "http://localhost:3000/api/health" ]
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:3000/api/health').then((r)=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+        ]
       interval: 30s
       timeout: 5s
       retries: 3
@@ -41,24 +53,40 @@ services:
       resources:
         limits:
           memory: 1G
+          cpus: "2.0"
 
   db:
     image: postgres:15-alpine
     container_name: videocms_db
     restart: unless-stopped
+    # 最小权限原则：不挂载全量 .env，仅注入 PostgreSQL 自身所需变量
     environment:
-      - POSTGRES_USER
-      - POSTGRES_PASSWORD
-      - POSTGRES_DB
+      - POSTGRES_USER=${POSTGRES_USER:?POSTGRES_USER is required}
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+      - POSTGRES_DB=${POSTGRES_DB:?POSTGRES_DB is required}
       - TZ=Asia/Shanghai
-    env_file:
-      - .env
     ports:
       - "127.0.0.1:54321:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - DAC_OVERRIDE
+      - FOWNER
+      - SETGID
+      - SETUID
+    pids_limit: 256
+    deploy:
+      resources:
+        limits:
+          memory: 1G
+          cpus: "2.0"
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
       interval: 10s
       timeout: 5s
       start_period: 10s
@@ -67,22 +95,36 @@ services:
     image: redis:7-alpine
     container_name: videocms_redis
     restart: unless-stopped
-    env_file:
-      - .env
+    # 最小权限原则：不挂载全量 .env，仅注入 Redis 密码
     environment:
-      - REDIS_PASSWORD
+      - REDIS_PASSWORD=${REDIS_PASSWORD:?REDIS_PASSWORD is required}
     ports:
       - "127.0.0.1:6379:6379"
     volumes:
       - redisdata:/data
+    # 通过受限权限配置文件传递密码，避免明文密码暴露于 /proc/*/cmdline
     command:
       [
         "sh",
         "-c",
-        "redis-server --save 60 1 --loglevel warning --requirepass \"$${REDIS_PASSWORD}\"",
+        "umask 077 && ESCAPED_PASS=$$(printf '%s' \"$${REDIS_PASSWORD}\" | sed 's/\\\\/\\\\\\\\/g; s/\"/\\\\\"/g') && printf 'save 60 1\\nloglevel warning\\nrequirepass \"%s\"\\n' \"$${ESCAPED_PASS}\" > /tmp/redis.conf && exec redis-server /tmp/redis.conf",
       ]
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - SETGID
+      - SETUID
+    pids_limit: 128
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+          cpus: "1.0"
     healthcheck:
-      test: ["CMD-SHELL", "redis-cli -a \"$${REDIS_PASSWORD}\" ping | grep PONG"]
+      test: ["CMD-SHELL", "REDISCLI_AUTH=\"$${REDIS_PASSWORD}\" redis-cli ping | grep -q PONG"]
       interval: 5s
       timeout: 3s
       retries: 5

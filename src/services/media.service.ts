@@ -4,7 +4,7 @@ import { searchTmdbMetadata } from "@/lib/tmdb/client";
 import type { ScannedItem } from "@/types";
 import { createOpenListClient } from "@/lib/openlist/client";
 import { normalizePath } from "@/lib/openlist/utils";
-import { decrypt, isEncrypted } from "@/lib/encryption";
+import { decryptAsync, isEncrypted } from "@/lib/encryption";
 import { sanitizePath } from "@/lib/sanitize";
 import { batchCheckExisting, withTransaction } from "@/lib/import-batch";
 import { AppError } from "@/lib/errors";
@@ -27,7 +27,7 @@ export class MediaService {
 
     try {
       const decryptedToken = isEncrypted(configToken)
-        ? decrypt(configToken)
+        ? await decryptAsync(configToken)
         : configToken;
       const client = createOpenListClient(configHost, decryptedToken);
       const fileInfo = await client.getFile(normalizePath(coverImg.path));

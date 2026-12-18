@@ -2,32 +2,40 @@ import { Prisma } from "@prisma/client";
 import { prisma } from "./db";
 import { withRetry } from "./retry-utils";
 import fs from "fs/promises";
+import { constants as fsConstants } from "fs";
 import path from "path";
 
 /**
  * 审计日志类型
  */
-enum AuditAction {
+export enum AuditAction {
   // 用户操作
   USER_LOGIN = "USER_LOGIN",
   USER_LOGOUT = "USER_LOGOUT",
   USER_REGISTER = "USER_REGISTER",
+  USER_PASSWORD_RESET = "USER_PASSWORD_RESET",
 
   // 管理员操作
   ADMIN_IMPORT_MEDIA = "ADMIN_IMPORT_MEDIA",
   ADMIN_DELETE_SERIES = "ADMIN_DELETE_SERIES",
+  ADMIN_DELETE_ALL_MEDIA = "ADMIN_DELETE_ALL_MEDIA",
   ADMIN_UPDATE_CONFIG = "ADMIN_UPDATE_CONFIG",
+  ADMIN_ENRICH_MEDIA = "ADMIN_ENRICH_MEDIA",
+  ADMIN_CLEAR_CACHE = "ADMIN_CLEAR_CACHE",
+  ADMIN_TRIGGER_SCAN = "ADMIN_TRIGGER_SCAN",
+  ADMIN_RESET_CIRCUIT_BREAKER = "ADMIN_RESET_CIRCUIT_BREAKER",
 
   // 安全事件
   FAILED_LOGIN = "FAILED_LOGIN",
   UNAUTHORIZED_ACCESS = "UNAUTHORIZED_ACCESS",
+  TOKEN_REUSE_DETECTED = "TOKEN_REUSE_DETECTED",
   INVALID_INPUT = "INVALID_INPUT",
 }
 
 /**
  * 审计日志条目
  */
-interface AuditLogEntry {
+export interface AuditLogEntry {
   action: AuditAction;
   userId?: number;
   userEmail?: string;
@@ -43,7 +51,6 @@ interface AuditLogEntry {
  * 审计日志记录器
  */
 export class AuditLogger {
-  private static readonly auditLogDir = "/tmp/audit-logs";
   private static readonly retryConfig = {
     maxRetries: 3,
     baseDelay: 100,
@@ -51,25 +58,39 @@ export class AuditLogger {
   };
 
   /**
-   * 确保审计日志目录存在
+   * 解析降级审计日志持久化目录（禁止硬编码写入全局可写 /tmp）
    */
-  private static async ensureAuditDir(): Promise<void> {
-    try {
-      await fs.mkdir(this.auditLogDir, { recursive: true });
-    } catch (err) {
-      console.error("[AUDIT] 无法创建日志目录:", err);
+  static getAuditLogDir(): string {
+    const configured = process.env.AUDIT_LOG_DIR?.trim();
+    if (configured) {
+      return path.resolve(configured);
     }
+    return path.resolve(process.cwd(), "logs", "audit");
   }
 
   /**
-   * 备份到本地文件（降级方案）
+   * 确保审计日志目录存在并收紧权限为 0o700（拒绝符号链接劫持）
+   */
+  private static async ensureAuditDir(dir: string): Promise<void> {
+    await fs.mkdir(dir, { recursive: true, mode: 0o700 });
+    const stat = await fs.lstat(dir);
+    if (stat.isSymbolicLink() || !stat.isDirectory()) {
+      throw new Error("审计日志目录路径非法（检测到符号链接或非目录）");
+    }
+    await fs.chmod(dir, 0o700).catch(() => {});
+  }
+
+  /**
+   * 备份到本地持久化文件（降级方案，强制 0o600 权限与防符号链接）
    */
   private static async fallbackToFile(entry: AuditLogEntry): Promise<void> {
     try {
-      await this.ensureAuditDir();
+      const auditDir = this.getAuditLogDir();
+      await this.ensureAuditDir(auditDir);
+
       const timestamp = new Date().toISOString();
-      const filename = `audit-log-${new Date().toISOString().split("T")[0]}.log`;
-      const filepath = path.join(this.auditLogDir, filename);
+      const filename = `audit-log-${timestamp.split("T")[0]}.log`;
+      const filepath = path.join(auditDir, filename);
 
       const logLine =
         JSON.stringify({
@@ -77,8 +98,20 @@ export class AuditLogger {
           ...entry,
         }) + "\n";
 
-      await fs.appendFile(filepath, logLine, "utf-8");
-      console.warn("[AUDIT FALLBACK] 已记录到本地文件:", filepath);
+      const openFlags =
+        fsConstants.O_WRONLY |
+        fsConstants.O_APPEND |
+        fsConstants.O_CREAT |
+        (typeof fsConstants.O_NOFOLLOW === "number" ? fsConstants.O_NOFOLLOW : 0);
+
+      const handle = await fs.open(filepath, openFlags, 0o600);
+      try {
+        await handle.writeFile(logLine, "utf-8");
+        await handle.chmod(0o600).catch(() => {});
+      } finally {
+        await handle.close();
+      }
+      console.warn("[AUDIT FALLBACK] 已安全写入持久化降级日志文件");
     } catch (err) {
       console.error("[AUDIT FALLBACK] 文件写入失败:", err);
     }

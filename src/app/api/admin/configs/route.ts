@@ -13,6 +13,8 @@ import { encrypt } from "@/lib/encryption";
 import { requireAdmin } from "@/lib/auth/require-auth";
 import { enforceIdempotency } from "@/lib/idempotency";
 import { assertAllowedOutboundUrl } from "@/lib/url-security";
+import { AuditAction, AuditLogger } from "@/lib/audit-logger";
+import { getClientIp } from "@/lib/server-utils";
 import { logger } from "@/lib/logger";
 
 export const GET = withApiHandler(async (request: NextRequest) => {
@@ -73,6 +75,15 @@ export const POST = withApiHandler(async (request: NextRequest) => {
       const config = await prisma.openlistConfig.create({
         data: { name, host: normalizedHost, token: encryptedToken },
       });
+
+      await AuditLogger.logAdminAction(
+        AuditAction.ADMIN_UPDATE_CONFIG,
+        admin.userId,
+        getClientIp(request),
+        "openlist_config",
+        config.id,
+        { operation: "create", name: config.name, host: config.host },
+      );
 
       return NextResponse.json({
         id: config.id,

@@ -3,6 +3,8 @@ import { prisma } from "@/lib/db";
 import { searchTmdbMetadata, fetchTmdbById } from "@/lib/tmdb/client";
 import { withApiHandler } from "@/lib/api-handler";
 import { requireAdmin } from "@/lib/auth/require-auth";
+import { AuditAction, AuditLogger } from "@/lib/audit-logger";
+import { getClientIp } from "@/lib/server-utils";
 import { logger } from "@/lib/logger";
 import { AdminEnrichSchema } from "@/lib/validation";
 
@@ -15,7 +17,7 @@ import { AdminEnrichSchema } from "@/lib/validation";
  * - 仅提供 seriesId 时：按标题自动搜索（原有行为）
  */
 export const POST = withApiHandler(async (request: NextRequest) => {
-  await requireAdmin(request);
+  const admin = await requireAdmin(request);
   const body = await request.json().catch(() => null);
   const parsed = AdminEnrichSchema.safeParse(body);
   if (!parsed.success) {
@@ -101,6 +103,15 @@ export const POST = withApiHandler(async (request: NextRequest) => {
         year: true,
       },
     });
+
+    await AuditLogger.logAdminAction(
+      AuditAction.ADMIN_ENRICH_MEDIA,
+      admin.userId,
+      getClientIp(request),
+      "series",
+      updated.id,
+      { manualMatched: isManualMatch, tmdbId: details.tmdbId },
+    );
 
     return NextResponse.json({
       success: true,

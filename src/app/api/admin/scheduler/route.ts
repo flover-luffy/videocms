@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { requireAdmin } from "@/lib/auth/require-auth";
 import { withApiHandler } from "@/lib/api-handler";
 import { getSchedulerStatus, triggerManualScan } from "@/lib/scheduler";
+import { AuditAction, AuditLogger } from "@/lib/audit-logger";
+import { getClientIp } from "@/lib/server-utils";
 import { logger } from "@/lib/logger";
 
 /**
@@ -28,10 +30,19 @@ export const GET = withApiHandler(async (req: NextRequest) => {
  * 手动触发一次全量扫描（管理员专用）
  */
 export const POST = withApiHandler(async (req: NextRequest) => {
-  await requireAdmin(req);
+  const admin = await requireAdmin(req);
 
   try {
     const result = await triggerManualScan();
+    await AuditLogger.logAdminAction(
+      AuditAction.ADMIN_TRIGGER_SCAN,
+      admin.userId,
+      getClientIp(req),
+      "scheduler",
+      undefined,
+      { triggered: result.triggered },
+      result.triggered,
+    );
     return NextResponse.json({
       success: result.triggered,
       message: result.message,

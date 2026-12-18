@@ -16,6 +16,7 @@ import { fileURLToPath } from "node:url";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const WS_PORT = parseInt(process.env.WS_PORT || "3010", 10);
+const WS_HOST = process.env.WS_HOST || "0.0.0.0";
 
 async function startServer() {
   // 1. 启动 Next.js standalone 服务（子进程）
@@ -66,9 +67,9 @@ async function startServer() {
 
     if (typeof initWatchRoomWS === "function") {
       initWatchRoomWS(wsHttp);
-      wsHttp.listen(WS_PORT, "0.0.0.0", () => {
+      wsHttp.listen(WS_PORT, WS_HOST, () => {
         console.info(
-          `[StartServer] ✅ 一起看 WebSocket 服务已启动: ws://0.0.0.0:${WS_PORT}/ws/watch-room`,
+          `[StartServer] ✅ 一起看 WebSocket 服务已启动: ws://${WS_HOST}:${WS_PORT}/ws/watch-room`,
         );
       });
     } else {

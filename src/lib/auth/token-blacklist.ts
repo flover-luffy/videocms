@@ -1,7 +1,21 @@
+import { createHash } from "node:crypto";
 import { LRUCache } from "lru-cache";
 import { prisma } from "@/lib/db";
 import { cacheManager } from "@/lib/cache";
 import logger from "@/lib/logger";
+
+const HASHED_TOKEN_PREFIX = "sha256:";
+
+/**
+ * 将原始 JWT 映射为不可逆 SHA-256 摘要，避免明文活跃 Token 出现在
+ * 内存键、Redis 键名/慢查询/错误日志及数据库黑名单表中。
+ */
+export function hashBlacklistToken(token: string): string {
+  if (token.startsWith(HASHED_TOKEN_PREFIX) && token.length === HASHED_TOKEN_PREFIX.length + 64) {
+    return token;
+  }
+  return `${HASHED_TOKEN_PREFIX}${createHash("sha256").update(token).digest("hex")}`;
+}
 
 /**
  * Token 黑名单管理 (单体部署优化版)
@@ -53,9 +67,9 @@ export async function initializeTokenBlacklist(): Promise<void> {
       select: { token: true },
     });
 
-    // 加载到内存缓存
+    // 加载到内存缓存（统一存摘要，兼容升级前库中遗留的明文记录）
     for (const record of unexpiredList) {
-      tokenBlacklist.set(record.token, true);
+      tokenBlacklist.set(hashBlacklistToken(record.token), true);
     }
 
     logger.info(
@@ -94,8 +108,10 @@ export async function addToBlacklist(
   const resolvedReason =
     typeof expiresAtOrReason === "string" ? expiresAtOrReason : reason;
 
-  // 1. 加入内存缓存
-  tokenBlacklist.set(token, true);
+  const tokenKey = hashBlacklistToken(token);
+
+  // 1. 加入内存缓存（仅存储摘要）
+  tokenBlacklist.set(tokenKey, true);
   const ttlSeconds = Math.max(
     1,
     Math.floor(
@@ -106,19 +122,23 @@ export async function addToBlacklist(
         1000,
     ),
   );
-  await distributedBlacklistCache.set(token, { blacklisted: true }, ttlSeconds);
+  await distributedBlacklistCache.set(
+    tokenKey,
+    { blacklisted: true },
+    ttlSeconds,
+  );
 
   if (!shouldUseBlacklistDb) return;
 
-  // 2. 持久化到数据库（确保重启后仍有效）
+  // 2. 持久化到数据库（仅存 SHA-256 摘要，确保重启后仍有效且不落盘明文 JWT）
   try {
     const defaultExpiry =
       expiresAt || new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
 
     await prisma.tokenBlacklist.upsert({
-      where: { token },
+      where: { token: tokenKey },
       create: {
-        token,
+        token: tokenKey,
         reason: resolvedReason,
         expiresAt: defaultExpiry,
       },
@@ -143,8 +163,10 @@ export async function consumeRefreshTokenAtomically(
 ): Promise<boolean> {
   if (!token) return false;
 
+  const tokenKey = hashBlacklistToken(token);
+
   // 1. 快速路径：本进程内存已存在
-  if (tokenBlacklist.has(token)) {
+  if (tokenBlacklist.has(tokenKey)) {
     return false;
   }
 
@@ -153,11 +175,11 @@ export async function consumeRefreshTokenAtomically(
     Math.ceil((expiresAt.getTime() - Date.now()) / 1000),
   );
 
-  // 2. 分布式缓存原子占坑（Redis SET NX EX / 内存同步判断）
+  // 2. 分布式缓存原子占坑（Redis SET NX EX / 内存同步判断，仅使用摘要作为键）
   let claimedInCache = true;
   try {
     claimedInCache = await distributedBlacklistCache.setIfAbsent(
-      token,
+      tokenKey,
       { blacklisted: true },
       ttlSeconds,
     );
@@ -172,11 +194,11 @@ export async function consumeRefreshTokenAtomically(
   }
 
   if (!claimedInCache) {
-    tokenBlacklist.set(token, true);
+    tokenBlacklist.set(tokenKey, true);
     return false;
   }
 
-  tokenBlacklist.set(token, true);
+  tokenBlacklist.set(tokenKey, true);
 
   if (!shouldUseBlacklistDb) {
     return true;
@@ -186,7 +208,7 @@ export async function consumeRefreshTokenAtomically(
   try {
     await prisma.tokenBlacklist.create({
       data: {
-        token,
+        token: tokenKey,
         reason: "token_rotation",
         expiresAt,
       },
@@ -213,14 +235,16 @@ export async function consumeRefreshTokenAtomically(
 export async function isBlacklisted(token: string): Promise<boolean> {
   if (!token) return false;
 
+  const tokenKey = hashBlacklistToken(token);
+
   // 1. 先检查内存缓存（快速路径）
-  if (tokenBlacklist.has(token)) {
+  if (tokenBlacklist.has(tokenKey)) {
     return true;
   }
 
-  const cached = await distributedBlacklistCache.get(token);
+  const cached = await distributedBlacklistCache.get(tokenKey);
   if (cached?.blacklisted) {
-    tokenBlacklist.set(token, true);
+    tokenBlacklist.set(tokenKey, true);
     return true;
   }
 
@@ -228,21 +252,27 @@ export async function isBlacklisted(token: string): Promise<boolean> {
     return false;
   }
 
-  // 2. 检查数据库（从来未在内存缓存中的 token，如：重启后的旧登出 token）
+  // 2. 检查数据库（同时兼容哈希记录与升级前遗留的明文记录）
   try {
-    const record = await prisma.tokenBlacklist.findUnique({
-      where: { token },
+    const record = await prisma.tokenBlacklist.findFirst({
+      where: {
+        OR: [{ token: tokenKey }, { token }],
+      },
       select: { id: true, expiresAt: true },
     });
 
     if (record) {
-      // 同步到内存缓存（后续查询会直接命中内存）
-      tokenBlacklist.set(token, true);
+      // 同步到内存与分布式缓存（统一按摘要键缓存）
+      tokenBlacklist.set(tokenKey, true);
       const ttlSeconds = Math.max(
         1,
         Math.floor((record.expiresAt.getTime() - Date.now()) / 1000),
       );
-      await distributedBlacklistCache.set(token, { blacklisted: true }, ttlSeconds);
+      await distributedBlacklistCache.set(
+        tokenKey,
+        { blacklisted: true },
+        ttlSeconds,
+      );
       return true;
     }
   } catch (error) {

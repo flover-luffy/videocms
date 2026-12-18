@@ -1,10 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
 import { withApiHandler } from "@/lib/api-handler";
-import { encrypt } from "@/lib/encryption";
+import { encrypt, clearEncryptionCache } from "@/lib/encryption";
 import { requireAdmin } from "@/lib/auth/require-auth";
 import { ConfigSchema, parsePositiveIntId } from "@/lib/validation";
 import { assertAllowedOutboundUrl } from "@/lib/url-security";
+import { AuditAction, AuditLogger } from "@/lib/audit-logger";
+import { getClientIp } from "@/lib/server-utils";
 
 /**
  * DELETE /api/admin/configs/[id]
@@ -15,7 +17,7 @@ export const DELETE = withApiHandler(
     request: NextRequest,
     context: { params: Promise<{ id: string }> },
   ) => {
-    await requireAdmin(request);
+    const admin = await requireAdmin(request);
     const { id } = await context.params;
     const configId = parsePositiveIntId(id);
 
@@ -44,6 +46,16 @@ export const DELETE = withApiHandler(
       await prisma.openlistConfig.delete({
         where: { id: configId },
       });
+      clearEncryptionCache();
+
+      await AuditLogger.logAdminAction(
+        AuditAction.ADMIN_UPDATE_CONFIG,
+        admin.userId,
+        getClientIp(request),
+        "openlist_config",
+        configId,
+        { operation: "delete" },
+      );
 
       return NextResponse.json({ success: true });
     } catch (error) {
@@ -63,7 +75,7 @@ export const PUT = withApiHandler(
     request: NextRequest,
     context: { params: Promise<{ id: string }> },
   ) => {
-    await requireAdmin(request);
+    const admin = await requireAdmin(request);
     const { id } = await context.params;
     const configId = parsePositiveIntId(id);
 
@@ -109,6 +121,16 @@ export const PUT = withApiHandler(
           createdAt: true,
         },
       });
+      clearEncryptionCache();
+
+      await AuditLogger.logAdminAction(
+        AuditAction.ADMIN_UPDATE_CONFIG,
+        admin.userId,
+        getClientIp(request),
+        "openlist_config",
+        updated.id,
+        { operation: "update", name: updated.name, host: updated.host },
+      );
 
       return NextResponse.json(updated);
     } catch (error) {

@@ -50,9 +50,16 @@ function normalizePem(value: string, key: string): string {
   return unescaped;
 }
 
+const MIN_ENCRYPTION_SECRET_LENGTH = 32;
+
 const JWT_PRIVATE_KEY = normalizePem(requireEnv(REQUIRED_ENVS[0]), REQUIRED_ENVS[0]);
 const JWT_PUBLIC_KEY = normalizePem(requireEnv(REQUIRED_ENVS[1]), REQUIRED_ENVS[1]);
 const ENCRYPTION_SECRET = requireEnv(REQUIRED_ENVS[2]);
+if (ENCRYPTION_SECRET.length < MIN_ENCRYPTION_SECRET_LENGTH) {
+  throw new Error(
+    `🚨 [FATAL] ENCRYPTION_SECRET 长度不足，至少需要 ${MIN_ENCRYPTION_SECRET_LENGTH} 个字符。`,
+  );
+}
 const ENCRYPTION_SALT = requireEnv(REQUIRED_ENVS[3]);
 requireEnv(REQUIRED_ENVS[4]);
 

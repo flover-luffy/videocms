@@ -2,6 +2,10 @@ import { NextRequest, NextResponse } from "next/server";
 import { withApiHandler } from "@/lib/api-handler";
 import { circuitBreakerRegistry } from "@/lib/circuit-breaker";
 import { requireAdmin } from "@/lib/auth/require-auth";
+import { AuditAction, AuditLogger } from "@/lib/audit-logger";
+import { getClientIp } from "@/lib/server-utils";
+import { AppError } from "@/lib/errors";
+import { logger } from "@/lib/logger";
 
 /**
  * 断路器监控 API
@@ -37,10 +41,12 @@ export const GET = withApiHandler(async (request: NextRequest) => {
       breakers: stats,
     });
   } catch (err) {
+    if (err instanceof AppError) throw err;
+    logger.error("[CircuitBreakers] 获取断路器状态失败", err);
     return NextResponse.json(
       {
         success: false,
-        error: err instanceof Error ? err.message : String(err),
+        error: "获取断路器状态失败",
       },
       { status: 500 },
     );
@@ -52,7 +58,7 @@ export const GET = withApiHandler(async (request: NextRequest) => {
  * POST /api/admin/circuit-breakers/reset?name=:breakerName
  */
 export const POST = withApiHandler(async (request: NextRequest) => {
-  await requireAdmin(request);
+  const admin = await requireAdmin(request);
   try {
     const url = new URL(request.url);
     const name = url.searchParams.get("name");
@@ -63,9 +69,17 @@ export const POST = withApiHandler(async (request: NextRequest) => {
         return NextResponse.json({ error: "断路器不存在" }, { status: 404 });
       }
       breaker.reset();
+      await AuditLogger.logAdminAction(
+        AuditAction.ADMIN_RESET_CIRCUIT_BREAKER,
+        admin.userId,
+        getClientIp(request),
+        "circuit_breaker",
+        undefined,
+        { scope: "single", name },
+      );
       return NextResponse.json({
         success: true,
-        message: `断路器 '${name}' 已重置`,
+        message: "指定断路器已重置",
       });
     }
 
@@ -74,15 +88,26 @@ export const POST = withApiHandler(async (request: NextRequest) => {
       breaker.reset();
     }
 
+    await AuditLogger.logAdminAction(
+      AuditAction.ADMIN_RESET_CIRCUIT_BREAKER,
+      admin.userId,
+      getClientIp(request),
+      "circuit_breaker",
+      undefined,
+      { scope: "all" },
+    );
+
     return NextResponse.json({
       success: true,
       message: "所有断路器已重置",
     });
   } catch (err) {
+    if (err instanceof AppError) throw err;
+    logger.error("[CircuitBreakers] 重置断路器失败", err);
     return NextResponse.json(
       {
         success: false,
-        error: err instanceof Error ? err.message : String(err),
+        error: "重置断路器失败",
       },
       { status: 500 },
     );

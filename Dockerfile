@@ -1,14 +1,19 @@
 # syntax=docker/dockerfile:1.7
 
+# 可通过 --build-arg NODE_BASE_IMAGE=node:22-slim@sha256:<digest> 锁定基础镜像摘要
+ARG NODE_BASE_IMAGE=node:22-slim
+
 # ---------- 阶段 1：基础环境 ----------
-FROM node:22-slim AS base
-RUN apt-get update && apt-get install -y openssl curl && rm -rf /var/lib/apt/lists/*
+FROM ${NODE_BASE_IMAGE} AS base
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends openssl && \
+    rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 
 # ---------- 阶段 2：依赖安装 (deps) ----------
 FROM base AS deps
 COPY package.json package-lock.json ./
-RUN npm install --no-audit --no-fund --legacy-peer-deps --ignore-scripts
+RUN npm ci --no-audit --no-fund --ignore-scripts
 
 # ---------- 阶段 3：构建器 (builder) ----------
 FROM base AS builder
@@ -19,7 +24,11 @@ ENV NEXT_TELEMETRY_DISABLED=1
 
 # 构建必须通过 BuildKit secret 提供真实 .env，禁止使用任何占位配置。
 RUN --mount=type=secret,id=app_env,target=/app/.env,required=true \
-    npx prisma generate && npm run build
+    npx prisma generate && npm run build && \
+    node scripts/copy-runtime-deps.mjs && \
+    mkdir -p /app/runtime-src && \
+    cp -R src/lib src/services src/config src/types /app/runtime-src/ && \
+    find /app/runtime-src -type f \( -name '*.test.ts' -o -name '*.test.tsx' \) -delete
 
 # ---------- 阶段 4：运行时 (runner) ----------
 FROM base AS runner
@@ -40,18 +49,19 @@ COPY --from=builder --chown=nextjs:nodejs /app/prisma.config.ts ./prisma.config.
 COPY --from=builder --chown=nextjs:nodejs /app/node_modules/.prisma ./node_modules/.prisma
 COPY --from=builder --chown=nextjs:nodejs /app/node_modules/@prisma ./node_modules/@prisma
 
-# 安装由于 standalone 无法自动 trace 的动态依赖，以及执行迁移用的 Prisma CLI
-RUN npm install ws prisma@7.5.0 tsx --no-save
+# 从 builder 阶段拷贝经 package-lock.json 校验的动态运行时依赖（ws / tsx / prisma）
+# 禁止在 runner 阶段以 root 联网执行无锁文件的 npm install
+COPY --from=builder --chown=nextjs:nodejs /app/runtime-deps/node_modules ./node_modules
 
 RUN install -d -o nextjs -g nodejs /app/.next/cache
 
 # 拷贝自定义启动脚本（集成 WebSocket 服务器）
 COPY --from=builder --chown=nextjs:nodejs /app/start-server.mjs ./start-server.mjs
-# 拷贝 WebSocket 服务端及其完整依赖目录（standalone trace 不包含动态导入的源码）
-COPY --from=builder --chown=nextjs:nodejs /app/src/lib ./src/lib
-COPY --from=builder --chown=nextjs:nodejs /app/src/services ./src/services
-COPY --from=builder --chown=nextjs:nodejs /app/src/config ./src/config
-COPY --from=builder --chown=nextjs:nodejs /app/src/types ./src/types
+# 拷贝 WebSocket 服务端及其依赖目录（已排除 *.test.ts 测试文件）
+COPY --from=builder --chown=nextjs:nodejs /app/runtime-src/lib ./src/lib
+COPY --from=builder --chown=nextjs:nodejs /app/runtime-src/services ./src/services
+COPY --from=builder --chown=nextjs:nodejs /app/runtime-src/config ./src/config
+COPY --from=builder --chown=nextjs:nodejs /app/runtime-src/types ./src/types
 COPY --from=builder --chown=nextjs:nodejs /app/tsconfig.json ./tsconfig.json
 
 USER nextjs

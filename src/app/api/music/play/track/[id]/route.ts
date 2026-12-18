@@ -4,7 +4,7 @@ import { createOpenListClient } from "@/lib/openlist/client";
 import { withApiHandler } from "@/lib/api-handler";
 import { verifyToken } from "@/lib/auth/jwt";
 import { getRequestAuthToken } from "@/lib/auth/request-token";
-import { decrypt, isEncrypted } from "@/lib/encryption";
+import { decryptAsync, isEncrypted } from "@/lib/encryption";
 import { logger } from "@/lib/logger";
 import { parsePositiveIntId } from "@/lib/validation";
 
@@ -48,7 +48,7 @@ export const GET = withApiHandler(
 
       const config = track.album.openlistConfig;
       const decryptedToken = isEncrypted(config.token)
-        ? decrypt(config.token)
+        ? await decryptAsync(config.token)
         : config.token;
       const client = createOpenListClient(config.host, decryptedToken);
 

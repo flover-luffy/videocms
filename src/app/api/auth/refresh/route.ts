@@ -8,6 +8,8 @@ import {
   consumeRefreshTokenAtomically,
   invalidateAllUserTokens,
 } from "@/lib/auth/token-blacklist";
+import { AuditAction, AuditLogger } from "@/lib/audit-logger";
+import { getClientIp } from "@/lib/server-utils";
 
 function clearAuthCookies(res: NextResponse): void {
   const baseOptions = {
@@ -94,8 +96,18 @@ export const POST = withApiHandler(async (request: NextRequest) => {
   );
 
   if (!claimed) {
-    // 检测到可疑的盗用或并发复用行为：立即全局撤销该用户全部会话
+    // 检测到可疑的盗用或并发复用行为：立即全局撤销该用户全部会话并写入安全审计日志
     await invalidateAllUserTokens(user.id);
+    await AuditLogger.log({
+      action: AuditAction.TOKEN_REUSE_DETECTED,
+      userId: user.id,
+      userEmail: user.email,
+      ipAddress: getClientIp(request),
+      resourceType: "refresh_token",
+      details: { jti: payload.jti },
+      status: "failure",
+      errorMessage: "refresh_token_reuse_detected",
+    });
     const res = NextResponse.json(
       { error: "刷新令牌异常：检测到多次使用" },
       { status: 403 },
