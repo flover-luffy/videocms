@@ -1,7 +1,18 @@
-import { describe, it, expect } from "vitest";
-import { NextRequest } from "next/server";
+import { describe, it, expect, vi } from "vitest";
+import { NextRequest, NextResponse } from "next/server";
 import { importPKCS8, SignJWT } from "jose";
+
+vi.mock("@/lib/db", () => ({
+  prisma: {
+    user: {
+      findUnique: vi.fn(),
+    },
+  },
+}));
+
 import { proxy } from "./proxy";
+import { POST as refreshPost } from "@/app/api/auth/refresh/route";
+import { prisma } from "@/lib/db";
 import { CsrfProtection } from "@/lib/csrf-protection";
 import { signAccessToken, signRefreshToken } from "@/lib/auth/jwt";
 
@@ -196,5 +207,90 @@ describe("proxy integration: N-02 CSRF scope & N-01 rate limiting", () => {
       );
       expect(res.status).not.toBe(429);
     }
+  });
+
+  it("R2-01: 撤销的 refresh_token + anon cookie -> refresh 401 后 CSRF cookie 恢复 anon -> 随后 POST /api/auth/login 通过", async () => {
+    const userId = 42;
+    const cookieName = CsrfProtection.getCookieName();
+
+    // 1. 匿名页面请求签发 anon CSRF Cookie
+    const pageRes = await proxy(
+      new NextRequest("http://localhost/login", {
+        method: "GET",
+        headers: {
+          host: "localhost",
+          "x-forwarded-for": "198.51.100.77",
+        },
+      }),
+    );
+    const anonCsrfToken = pageRes.cookies.get(cookieName)?.value;
+    expect(anonCsrfToken).toBeTruthy();
+    expect(
+      await CsrfProtection.verifySignedToken(anonCsrfToken!, "anon"),
+    ).toBe(true);
+
+    // 2. 携带签名有效但已在服务端撤销（tokenInvalidatedAt 晚于 iat）的 refresh_token + anon CSRF 调用 POST /api/auth/refresh
+    const revokedRefresh = await signRefreshToken({
+      userId,
+      email: "user42@example.com",
+      role: "user",
+    });
+    vi.mocked(prisma.user.findUnique).mockResolvedValueOnce({
+      id: userId,
+      email: "user42@example.com",
+      role: "user",
+      tokenInvalidatedAt: new Date(Date.now() + 60_000),
+    } as never);
+
+    const refreshReq = new NextRequest("http://localhost/api/auth/refresh", {
+      method: "POST",
+      headers: {
+        host: "localhost",
+        origin: "http://localhost",
+        "x-forwarded-for": "198.51.100.77",
+        "x-csrf-token": anonCsrfToken!,
+        cookie: `refresh_token=${revokedRefresh}; ${cookieName}=${anonCsrfToken}`,
+      },
+    });
+    const proxyRefreshRes = await proxy(refreshReq);
+    expect(proxyRefreshRes.status).not.toBe(403);
+    expect(proxyRefreshRes.headers.get("X-CSRF-Error")).toBeNull();
+
+    // 路由处理器返回 401，清除认证 Cookie 并将 CSRF Cookie 重置回 anon（Next.js 追加在 proxy Set-Cookie 之后）
+    const routeRefreshRes = await refreshPost(refreshReq, {
+      params: Promise.resolve({}),
+    });
+    expect(routeRefreshRes.status).toBe(401);
+    expect(routeRefreshRes).toBeInstanceOf(NextResponse);
+    const nextRefreshRes = routeRefreshRes as NextResponse;
+    expect(nextRefreshRes.cookies.get("refresh_token")?.value).toBe("");
+
+    const recoveredCsrfToken = nextRefreshRes.cookies.get(cookieName)?.value;
+    expect(recoveredCsrfToken).toBeTruthy();
+    expect(
+      await CsrfProtection.verifySignedToken(recoveredCsrfToken!, "anon"),
+    ).toBe(true);
+    expect(
+      await CsrfProtection.verifySignedToken(
+        recoveredCsrfToken!,
+        `u:${userId}`,
+      ),
+    ).toBe(false);
+
+    // 3. 前端 SPA 不触发任何 GET 请求，直接以恢复后的 anon CSRF Cookie（已无 refresh_token）提交 POST /api/auth/login
+    const loginRes = await proxy(
+      new NextRequest("http://localhost/api/auth/login", {
+        method: "POST",
+        headers: {
+          host: "localhost",
+          origin: "http://localhost",
+          "x-forwarded-for": "198.51.100.77",
+          "x-csrf-token": recoveredCsrfToken!,
+          cookie: `${cookieName}=${recoveredCsrfToken}`,
+        },
+      }),
+    );
+    expect(loginRes.status).not.toBe(403);
+    expect(loginRes.headers.get("X-CSRF-Error")).toBeNull();
   });
 });

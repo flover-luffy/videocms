@@ -11,7 +11,7 @@ import {
 import { AuditAction, AuditLogger } from "@/lib/audit-logger";
 import { getClientIp } from "@/lib/server-utils";
 
-function clearAuthCookies(res: NextResponse): void {
+async function clearAuthCookies(res: NextResponse): Promise<void> {
   const baseOptions = {
     httpOnly: true,
     secure: shouldUseSecureCookies(),
@@ -21,6 +21,7 @@ function clearAuthCookies(res: NextResponse): void {
   res.cookies.set("refresh_token", "", { ...baseOptions, path: "/api/auth" });
   res.cookies.set("refresh_token", "", { ...baseOptions, path: "/" });
   res.cookies.set("access_token", "", { ...baseOptions, path: "/" });
+  await CsrfProtection.setCsrfCookie(res, "anon");
 }
 
 /**
@@ -50,7 +51,7 @@ export const POST = withApiHandler(async (request: NextRequest) => {
       { error: "刷新令牌已过期或无效" },
       { status: 401 },
     );
-    clearAuthCookies(res);
+    await clearAuthCookies(res);
     return res;
   }
 
@@ -70,7 +71,7 @@ export const POST = withApiHandler(async (request: NextRequest) => {
       { error: "账号不存在或已失效，请重新登录" },
       { status: 401 },
     );
-    clearAuthCookies(res);
+    await clearAuthCookies(res);
     return res;
   }
 
@@ -84,7 +85,7 @@ export const POST = withApiHandler(async (request: NextRequest) => {
         { error: "会话已失效，请重新登录" },
         { status: 401 },
       );
-      clearAuthCookies(res);
+      await clearAuthCookies(res);
       return res;
     }
   }
@@ -112,7 +113,7 @@ export const POST = withApiHandler(async (request: NextRequest) => {
       { error: "刷新令牌异常：检测到多次使用" },
       { status: 403 },
     );
-    clearAuthCookies(res);
+    await clearAuthCookies(res);
     return res;
   }
 
