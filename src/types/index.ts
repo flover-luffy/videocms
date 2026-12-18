@@ -66,10 +66,13 @@ export interface PlayUrlResult {
 }
 
 // ── JWT Payload ──────────────────────────────────
+export type JwtTokenType = "access" | "refresh";
+
 export interface JwtPayload {
   userId: number;
   email: string;
   role: string;
+  tokenType?: JwtTokenType;
   jti?: string;
   iat?: number;
   exp?: number;

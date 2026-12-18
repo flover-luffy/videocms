@@ -3,15 +3,21 @@ import { runImportTask } from "./import-task";
 import { cleanupExpiredTokens } from "./auth/token-blacklist";
 import { SCHEDULER_CONFIG } from "@/config";
 import { withDistributedLock } from "@/lib/cache";
+import { WatchRoomService } from "@/services/watch-room.service";
 
 declare global {
   var schedulerStarted: boolean | undefined;
   var importing: boolean | undefined;
   var importingTimeout: ReturnType<typeof setTimeout> | undefined;
+  var watchRoomCleanupHandle: NodeJS.Timeout | undefined;
 }
 
-/** 最长锁持有时间：20 分钟（扫描任务可能较慢） */
-const IMPORT_LOCK_TIMEOUT_MS = 20 * 60 * 1000;
+/** 导入本地状态兜底超时：2 小时（分布式锁本身每 40 秒心跳续租） */
+const IMPORT_LOCK_TIMEOUT_MS = 2 * 60 * 60 * 1000;
+/** 分布式导入锁单次租约秒数（withDistributedLock 自动心跳续租） */
+const IMPORT_LOCK_LEASE_SECONDS = 120;
+/** 过期一起看房间清理周期：30 分钟 */
+const WATCH_ROOM_CLEANUP_INTERVAL_MS = 30 * 60 * 1000;
 
 // ── Scheduler 可观测性状态 ──
 interface SchedulerState {
@@ -61,11 +67,12 @@ export function setImporting(value: boolean) {
   schedulerState.isCurrentlyImporting = value;
   if (value) {
     globalThis.importingTimeout = setTimeout(() => {
-      console.warn("[Scheduler] 导入锁超时（20 分钟），强制释放防止死锁");
+      console.warn("[Scheduler] 导入本地状态超时（2 小时），强制释放防止死锁");
       globalThis.importing = false;
       globalThis.importingTimeout = undefined;
       schedulerState.isCurrentlyImporting = false;
     }, IMPORT_LOCK_TIMEOUT_MS);
+    globalThis.importingTimeout.unref?.();
   }
 }
 
@@ -101,8 +108,11 @@ export function startScheduler() {
   setInterval(() => performAutoScan(), intervalMs);
   updateNextScanTime();
 
-  // 启动 Token 清理定时任务（每天凌晨 2:00）
+  // 启动 Token / 验证码清理定时任务（每天凌晨 2:00）
   startTokenCleanupJob();
+
+  // 启动过期一起看房间清理定时任务（每 30 分钟）
+  startWatchRoomCleanupJob();
 }
 
 /**
@@ -140,17 +150,21 @@ async function performAutoScan() {
     return;
   }
 
-  const locked = await withDistributedLock("import", 20 * 60, async () => {
-    await performAutoScanLocked();
-    return true;
-  });
+  const locked = await withDistributedLock(
+    "import",
+    IMPORT_LOCK_LEASE_SECONDS,
+    async (signal) => {
+      await performAutoScanLocked(signal);
+      return true;
+    },
+  );
 
   if (!locked) {
     console.info("[Scheduler] 其它实例正在导入，跳过本次自动扫描");
   }
 }
 
-async function performAutoScanLocked() {
+async function performAutoScanLocked(signal: AbortSignal) {
   const scanStartTime = Date.now();
   console.info("[Scheduler] 开始执行定时全量扫描记录更新...");
   setImporting(true);
@@ -183,8 +197,12 @@ async function performAutoScanLocked() {
     let failCount = 0;
 
     for (const task of allTasks) {
+      if (signal.aborted) {
+        console.warn("[Scheduler] 分布式导入锁已丢失或任务被取消，提前终止剩余扫描");
+        break;
+      }
       try {
-        await runImportTask(task.configId, task.path, task.title);
+        await runImportTask(task.configId, task.path, task.title, { signal });
         successCount++;
       } catch (err) {
         console.error(`[Scheduler] 扫描路径失败: ${task.path}`, err);
@@ -252,9 +270,29 @@ function startTokenCleanupJob() {
 
     globalThis.cleanupJobHandle = setTimeout(async () => {
       try {
-        console.info("[Scheduler] 开始清理过期 Token 黑名单记录");
-        const count = await cleanupExpiredTokens();
-        console.info(`[Scheduler] Token 清理完成，共清理 ${count} 条过期记录`);
+        await withDistributedLock("cleanup-auth-tokens", 120, async () => {
+          console.info("[Scheduler] 开始清理过期 Token、验证码与密码重置记录");
+          const nowDate = new Date();
+          const [blacklistedCount, verificationResult, resetResult] =
+            await Promise.all([
+              cleanupExpiredTokens(),
+              prisma.verificationToken.deleteMany({
+                where: { expiresAt: { lt: nowDate } },
+              }),
+              prisma.passwordResetToken.deleteMany({
+                where: {
+                  OR: [
+                    { expiresAt: { lt: nowDate } },
+                    { used: true },
+                  ],
+                },
+              }),
+            ]);
+          console.info(
+            `[Scheduler] 认证令牌清理完成：黑名单 ${blacklistedCount} 条，邮箱验证码 ${verificationResult.count} 条，密码重置令牌 ${resetResult.count} 条`,
+          );
+          return true;
+        });
       } catch (err) {
         console.error("[Scheduler] Token 清理失败:", err);
       }
@@ -262,6 +300,7 @@ function startTokenCleanupJob() {
       // 安排下一次运行
       scheduleNextRun();
     }, delay);
+    globalThis.cleanupJobHandle.unref?.();
 
     console.info(
       `[Scheduler] Token 清理任务已安排，下次运行时间: ${next.toISOString()}`,
@@ -271,10 +310,41 @@ function startTokenCleanupJob() {
   scheduleNextRun();
 }
 
+function startWatchRoomCleanupJob() {
+  if (globalThis.watchRoomCleanupHandle) {
+    return;
+  }
+
+  const runCleanup = async () => {
+    try {
+      await withDistributedLock("cleanup-watch-rooms", 60, async () => {
+        await WatchRoomService.cleanupExpiredRooms();
+        return true;
+      });
+    } catch (err) {
+      console.error("[Scheduler] 过期一起看房间清理失败:", err);
+    }
+  };
+
+  // 启动后延迟 30 秒先清理一次历史遗留过期房间，之后每 30 分钟运行一次
+  const initialTimer = setTimeout(() => void runCleanup(), 30_000);
+  initialTimer.unref?.();
+
+  globalThis.watchRoomCleanupHandle = setInterval(
+    () => void runCleanup(),
+    WATCH_ROOM_CLEANUP_INTERVAL_MS,
+  );
+  globalThis.watchRoomCleanupHandle.unref?.();
+}
+
 export function stopTokenCleanupJob() {
   if (globalThis.cleanupJobHandle) {
     clearTimeout(globalThis.cleanupJobHandle);
     globalThis.cleanupJobHandle = undefined;
     console.info("[Scheduler] Token 清理任务已停止");
+  }
+  if (globalThis.watchRoomCleanupHandle) {
+    clearInterval(globalThis.watchRoomCleanupHandle);
+    globalThis.watchRoomCleanupHandle = undefined;
   }
 }

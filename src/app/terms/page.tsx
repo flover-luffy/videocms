@@ -4,7 +4,7 @@ export const metadata = {
 };
 
 export default function TermsPage() {
-  const adminEmail = process.env.ADMIN_EMAIL || "";
+  const supportEmail = process.env.SUPPORT_EMAIL || "";
 
   return (
     <div className="mx-auto max-w-4xl px-[4vw] py-24 text-slate-300">
@@ -66,9 +66,13 @@ export default function TermsPage() {
           <h2 className="mb-3 text-lg font-bold text-white">8. 联系我们</h2>
           <p>
             如果您对本条款有任何疑问，请联系我们：{" "}
-            <a href={`mailto:${adminEmail}`} className="text-amber-500 hover:underline">
-              {adminEmail}
-            </a>
+            {supportEmail ? (
+              <a href={`mailto:${supportEmail}`} className="text-amber-500 hover:underline">
+                {supportEmail}
+              </a>
+            ) : (
+              <span className="text-slate-400">（暂未配置客服邮箱）</span>
+            )}
           </p>
         </section>
       </div>
@@ -133,9 +137,13 @@ export default function TermsPage() {
           <h2 className="mb-3 text-lg font-bold text-white">8. Contact Us</h2>
           <p>
             If you have any questions about these Terms, please contact us at:{" "}
-            <a href={`mailto:${adminEmail}`} className="text-amber-500 hover:underline">
-              {adminEmail}
-            </a>
+            {supportEmail ? (
+              <a href={`mailto:${supportEmail}`} className="text-amber-500 hover:underline">
+                {supportEmail}
+              </a>
+            ) : (
+              <span className="text-slate-400">(Support email not configured)</span>
+            )}
           </p>
         </section>
       </div>

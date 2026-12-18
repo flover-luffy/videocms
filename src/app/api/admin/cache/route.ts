@@ -24,13 +24,13 @@ export const GET = withApiHandler(async (request: NextRequest) => {
 });
 
 /**
- * 清空所有缓存
+ * 清空业务缓存（保留限流、登录锁定、黑名单、幂等与验证码等安全状态缓存）
  */
 export const DELETE = withApiHandler(async (request: NextRequest) => {
   await requireAdmin(request);
-  await cacheManager.clearAll();
+  await cacheManager.clearAll(false);
 
   return NextResponse.json({
-    message: "所有缓存已清空",
+    message: "所有业务缓存已清空（安全与限流状态缓存已保留）",
   });
 });

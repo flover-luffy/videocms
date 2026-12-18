@@ -6,6 +6,12 @@ import { getStorageProvider } from "./storage/factory";
 import { OpenListProvider } from "./storage/providers/openlist";
 import { AppError } from "./errors";
 
+function assertNotAborted(signal?: AbortSignal): void {
+  if (signal?.aborted) {
+    throw new AppError("导入任务已取消或分布式锁已失效", 408);
+  }
+}
+
 /**
  * 核心导入任务执行函数
  * 扫描指定 OpenList 配置下的目录，按层级智能分组后批量导入影视/音乐
@@ -14,7 +20,11 @@ export async function runImportTask(
   configId: number,
   path: string,
   manualTitle?: string,
+  options?: { signal?: AbortSignal },
 ) {
+  const signal = options?.signal;
+  assertNotAborted(signal);
+
   const config = await prisma.openlistConfig.findUnique({
     where: { id: configId },
   });
@@ -64,6 +74,8 @@ export async function runImportTask(
       message: "未发现任何可识别的媒体文件",
     };
   }
+
+  assertNotAborted(signal);
 
   // 2. 智能层级识别与分组（自底向上探测法）
   const getSeriesKey = (item: ScannedItem) => {
@@ -134,6 +146,7 @@ export async function runImportTask(
   // 【并行关键点】：使用 Promise.all 并行处理不同的剧集分组
   const results = await Promise.all(
     groupEntries.map(async ([key, group]) => {
+      assertNotAborted(signal);
       let currentTitle =
         key === "__ROOT__"
           ? (sanitizedTitle ??

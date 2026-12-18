@@ -3,6 +3,8 @@ import { withApiHandler } from "@/lib/api-handler";
 import { DanmakuService } from "@/services/danmaku.service";
 import { requireUser } from "@/lib/auth/require-auth";
 import { logger } from "@/lib/logger";
+import { parsePositiveIntId } from "@/lib/validation";
+import { AppError } from "@/lib/errors";
 
 /**
  * GET /api/danmaku?episodeId=xxx
@@ -19,8 +21,8 @@ export const GET = withApiHandler(async (req: NextRequest) => {
     );
   }
 
-  const episodeId = parseInt(episodeIdStr, 10);
-  if (!Number.isFinite(episodeId) || episodeId <= 0) {
+  const episodeId = parsePositiveIntId(episodeIdStr);
+  if (episodeId === null) {
     return NextResponse.json(
       { error: "episodeId 参数格式错误" },
       { status: 400 },
@@ -31,6 +33,7 @@ export const GET = withApiHandler(async (req: NextRequest) => {
     const items = await DanmakuService.getByEpisode(episodeId);
     return NextResponse.json({ success: true, data: items });
   } catch (error) {
+    if (error instanceof AppError) throw error;
     logger.error("获取弹幕失败", error);
     return NextResponse.json({ error: "获取弹幕失败" }, { status: 500 });
   }
@@ -47,7 +50,8 @@ export const POST = withApiHandler(async (req: NextRequest) => {
   const body = await req.json();
   const { episodeId, text, time, color, type, fontSize } = body;
 
-  if (typeof episodeId !== "number" || typeof text !== "string" || typeof time !== "number") {
+  const parsedEpisodeId = parsePositiveIntId(episodeId);
+  if (parsedEpisodeId === null || typeof text !== "string" || typeof time !== "number") {
     return NextResponse.json(
       { error: "参数不完整，需要 episodeId(number), text(string), time(number)" },
       { status: 400 },
@@ -56,7 +60,7 @@ export const POST = withApiHandler(async (req: NextRequest) => {
 
   try {
     const danmaku = await DanmakuService.create({
-      episodeId,
+      episodeId: parsedEpisodeId,
       text,
       time,
       color: typeof color === "string" ? color : undefined,
@@ -67,6 +71,7 @@ export const POST = withApiHandler(async (req: NextRequest) => {
 
     return NextResponse.json({ success: true, data: danmaku }, { status: 201 });
   } catch (error) {
+    if (error instanceof AppError) throw error;
     logger.error("发送弹幕失败", error);
     return NextResponse.json({ error: "发送弹幕失败" }, { status: 500 });
   }

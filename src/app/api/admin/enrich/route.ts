@@ -4,6 +4,7 @@ import { searchTmdbMetadata, fetchTmdbById } from "@/lib/tmdb/client";
 import { withApiHandler } from "@/lib/api-handler";
 import { requireAdmin } from "@/lib/auth/require-auth";
 import { logger } from "@/lib/logger";
+import { parsePositiveIntId } from "@/lib/validation";
 
 /**
  * 手动强制刷新/补全某部影视的 TMDB 元数据
@@ -21,8 +22,12 @@ export const POST = withApiHandler(async (request: NextRequest) => {
     return NextResponse.json({ error: "Missing seriesId" }, { status: 400 });
   }
 
-  const seriesId = parseInt(String(seriesIdRaw), 10);
-  if (isNaN(seriesId)) {
+  const seriesId = parsePositiveIntId(
+    typeof seriesIdRaw === "number" || typeof seriesIdRaw === "string"
+      ? seriesIdRaw
+      : null,
+  );
+  if (seriesId === null) {
     return NextResponse.json(
       { error: "Invalid seriesId Format" },
       { status: 400 },
@@ -39,11 +44,13 @@ export const POST = withApiHandler(async (request: NextRequest) => {
     }
 
     // 判断是手动校正模式还是自动搜索模式
-    const manualTmdbId = body?.tmdbId ? parseInt(String(body.tmdbId), 10) : null;
+    const manualTmdbId =
+      typeof body?.tmdbId === "number" || typeof body?.tmdbId === "string"
+        ? parsePositiveIntId(body.tmdbId)
+        : null;
     const manualType: "movie" | "tv" | null =
       body?.type === "movie" || body?.type === "tv" ? body.type : null;
-    const isManualMatch =
-      manualTmdbId !== null && !isNaN(manualTmdbId) && manualType !== null;
+    const isManualMatch = manualTmdbId !== null && manualType !== null;
 
     let details;
     try {

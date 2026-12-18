@@ -6,6 +6,8 @@ import { CsrfProtection } from "@/lib/csrf-protection";
 import { getClientIp } from "@/lib/server-utils";
 
 const JWT_ALG = "RS256";
+const JWT_ISSUER = process.env.JWT_ISSUER || "videocms";
+const JWT_AUDIENCE = process.env.JWT_AUDIENCE || "videocms-web";
 const DEFAULT_ALLOWED_ORIGIN = "http://localhost:3000";
 const MAX_RATE_LIMIT_KEYS = 20_000;
 
@@ -246,7 +248,13 @@ export async function proxy(request: NextRequest) {
     try {
       const { payload } = await jwtVerify(token, await getJwtPublicKey(), {
         algorithms: [JWT_ALG],
+        issuer: JWT_ISSUER,
+        audience: JWT_AUDIENCE,
       });
+
+      if (payload.tokenType !== "access") {
+        return handleUnauthorized(request, allowedOrigin);
+      }
 
       if (isAdminPath && payload.role !== "admin") {
         return handleUnauthorized(request, allowedOrigin);
@@ -276,6 +284,7 @@ export async function proxy(request: NextRequest) {
 
 export const config = {
   matcher: [
+    "/api/:path*",
     "/((?!_next/static|_next/image|favicon.ico|.*\\.(?:svg|png|jpg|jpeg|gif|webp|woff|woff2|css|js|mp4|webm|mkv)$).*)",
   ],
 };

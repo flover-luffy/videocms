@@ -61,24 +61,42 @@ function parseForwardedFor(value: string): string[] {
 /**
  * 获取客户端真实 IP 地址
  * 仅在服务端环境使用
+ *
+ * 反代索引说明：
+ * 假设前方有 N 层可信反向代理（TRUSTED_PROXY_COUNT = N），每层代理会将对端连接 IP 追加到
+ * X-Forwarded-For 最右侧。最外层可信代理看到的真实客户端 IP 位于倒数第 N 位，即
+ * ips[ips.length - trustedProxyCount]（要求 ips.length >= trustedProxyCount）。
+ * 直连部署（无反代）时应设置 TRUSTED_PROXY_COUNT=0，完全忽略可伪造的代理头。
  */
 export function getClientIp(request: NextRequest): string {
-  const forwarded = request.headers.get("x-forwarded-for");
-  const realIp = request.headers.get("x-real-ip");
   const trustedProxyCount = getTrustedProxyCount();
 
-  if (forwarded && trustedProxyCount > 0) {
-    const ips = parseForwardedFor(forwarded);
-    if (ips.length > trustedProxyCount) {
-      const clientIpIndex = ips.length - trustedProxyCount - 1;
-      return ips[clientIpIndex] ?? "unknown";
+  if (trustedProxyCount > 0) {
+    const forwarded = request.headers.get("x-forwarded-for");
+    if (forwarded) {
+      const ips = parseForwardedFor(forwarded);
+      if (ips.length >= trustedProxyCount) {
+        const clientIpIndex = ips.length - trustedProxyCount;
+        return ips[clientIpIndex] ?? "unknown";
+      }
+      // 代理头长度不足可信代理层数，不回退到可能未覆写的 x-real-ip
+    } else if (process.env.TRUST_X_REAL_IP === "true") {
+      const realIp = request.headers.get("x-real-ip");
+      if (realIp) {
+        const normalizedRealIp = normalizeIp(realIp);
+        if (isValidIp(normalizedRealIp)) {
+          return normalizedRealIp;
+        }
+      }
     }
   }
 
-  if (realIp && trustedProxyCount > 0) {
-    const normalizedRealIp = normalizeIp(realIp);
-    if (isValidIp(normalizedRealIp)) {
-      return normalizedRealIp;
+  // 直连或未命中代理头时，尝试读取运行时提供的直连客户端 IP
+  const directIp = (request as NextRequest & { ip?: string }).ip;
+  if (directIp) {
+    const normalizedDirect = normalizeIp(directIp);
+    if (isValidIp(normalizedDirect)) {
+      return normalizedDirect;
     }
   }
 

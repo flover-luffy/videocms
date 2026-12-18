@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { withApiHandler } from "@/lib/api-handler";
 import { requireUser } from "@/lib/auth/require-auth";
 import { WatchRoomService } from "@/services/watch-room.service";
+import { AppError } from "@/lib/errors";
 import { logger } from "@/lib/logger";
 
 type RouteContext = { params: Promise<{ roomId: string }> };
@@ -18,6 +19,7 @@ export const GET = withApiHandler(async (req: NextRequest, ctx: RouteContext) =>
     const room = await WatchRoomService.getRoomForUser(roomId, user.userId);
     return NextResponse.json({ success: true, data: room });
   } catch (error) {
+    if (error instanceof AppError) throw error;
     logger.error("获取房间详情失败", error);
     return NextResponse.json({ error: "获取房间详情失败" }, { status: 500 });
   }
@@ -63,6 +65,7 @@ export const POST = withApiHandler(async (req: NextRequest, ctx: RouteContext) =
         );
     }
   } catch (error) {
+    if (error instanceof AppError) throw error;
     logger.error("房间操作失败", error);
     return NextResponse.json({ error: "房间操作失败" }, { status: 500 });
   }
@@ -89,6 +92,7 @@ export const DELETE = withApiHandler(async (req: NextRequest, ctx: RouteContext)
     await WatchRoomService.closeRoom(roomId, user.userId);
     return NextResponse.json({ success: true, message: "房间已关闭" });
   } catch (error) {
+    if (error instanceof AppError) throw error;
     logger.error("关闭房间失败", error);
     return NextResponse.json({ error: "关闭房间失败" }, { status: 500 });
   }

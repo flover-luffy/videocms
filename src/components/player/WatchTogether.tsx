@@ -158,11 +158,19 @@ const WatchTogether: React.FC<WatchTogetherProps> = ({
         }
       };
 
-      ws.onclose = () => {
+      ws.onclose = (event) => {
         setWsConnected(false);
         if (heartbeatRef.current) {
           clearInterval(heartbeatRef.current);
           heartbeatRef.current = null;
+        }
+        // 认证失效、房间已关闭或已离开房间时不再自动重连
+        if (event.code === 4001 || event.code === 4003 || event.code === 4004) {
+          if (event.code === 4003 || event.code === 4004) {
+            setRoom(null);
+            setChatMessages([]);
+          }
+          return;
         }
         // 自动重连（指数退避，最多 5 次）
         if (roomRef.current && reconnectAttemptsRef.current < 5) {

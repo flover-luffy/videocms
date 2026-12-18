@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { withApiHandler } from "@/lib/api-handler";
 import { verifyToken } from "@/lib/auth/jwt";
+import { extractBearerToken } from "@/lib/auth/request-token";
 import { addToBlacklist } from "@/lib/auth/token-blacklist";
 
 /**
@@ -8,26 +9,47 @@ import { addToBlacklist } from "@/lib/auth/token-blacklist";
  * POST /api/auth/logout
  */
 export const POST = withApiHandler(async (request: NextRequest) => {
-  const accessToken = request.cookies.get("access_token")?.value;
+  const cookieAccessToken = request.cookies.get("access_token")?.value;
+  const bearerAccessToken = extractBearerToken(request);
   const refreshToken = request.cookies.get("refresh_token")?.value;
 
-  // 将 access token 和 refresh token 都加入黑名单
-  if (accessToken) {
-    // 验证 token 以获取其过期时间
-    const payload = await verifyToken(accessToken);
-    const expiresAt = payload?.exp ? new Date(payload.exp * 1000) : undefined;
-    await addToBlacklist(accessToken, expiresAt, "logout").catch(() => {
-      // 忽略错误，继续处理
+  const accessTokens = new Set<string>(
+    [cookieAccessToken, bearerAccessToken].filter(
+      (token): token is string => Boolean(token),
+    ),
+  );
+
+  // 仅将验签通过且未过期的真实令牌加入黑名单，防止未认证请求写入垃圾数据
+  for (const accessToken of accessTokens) {
+    const payload = await verifyToken(accessToken, {
+      checkRevocation: false,
+      expectedType: "access",
     });
+    if (payload?.exp && payload.exp * 1000 > Date.now()) {
+      await addToBlacklist(
+        accessToken,
+        new Date(payload.exp * 1000),
+        "logout",
+      ).catch(() => {
+        // 忽略错误，继续处理
+      });
+    }
   }
 
   if (refreshToken) {
-    // 验证 token 以获取其过期时间
-    const payload = await verifyToken(refreshToken);
-    const expiresAt = payload?.exp ? new Date(payload.exp * 1000) : undefined;
-    await addToBlacklist(refreshToken, expiresAt, "logout").catch(() => {
-      // 忽略错误，继续处理
+    const payload = await verifyToken(refreshToken, {
+      checkRevocation: false,
+      expectedType: "refresh",
     });
+    if (payload?.exp && payload.exp * 1000 > Date.now()) {
+      await addToBlacklist(
+        refreshToken,
+        new Date(payload.exp * 1000),
+        "logout",
+      ).catch(() => {
+        // 忽略错误，继续处理
+      });
+    }
   }
 
   const res = NextResponse.json({ success: true, message: "登出成功" });

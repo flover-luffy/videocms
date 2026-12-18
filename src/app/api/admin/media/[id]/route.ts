@@ -3,6 +3,7 @@ import { prisma } from "@/lib/db";
 import { withApiHandler } from "@/lib/api-handler";
 import { requireAdmin } from "@/lib/auth/require-auth";
 import { logger } from "@/lib/logger";
+import { parsePositiveIntId } from "@/lib/validation";
 
 /**
  * DELETE /api/admin/media/[id]
@@ -16,9 +17,9 @@ export const DELETE = withApiHandler(
   ) => {
     await requireAdmin(request);
     const { id } = await context.params;
-    const seriesId = parseInt(id, 10);
+    const seriesId = parsePositiveIntId(id);
 
-    if (isNaN(seriesId)) {
+    if (seriesId === null) {
       return NextResponse.json({ error: "Invalid media ID" }, { status: 400 });
     }
 

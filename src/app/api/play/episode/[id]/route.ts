@@ -16,6 +16,16 @@ import { verifyToken } from "@/lib/auth/jwt";
 import { getRequestAuthToken } from "@/lib/auth/request-token";
 import { getClientIp } from "@/lib/server-utils";
 import { withRetry } from "@/lib/retry-utils";
+import { parsePositiveIntId } from "@/lib/validation";
+import { cacheManager } from "@/lib/cache";
+
+const PLAY_EVENT_DEDUPE_TTL_SECONDS = 24 * 60 * 60;
+const playEventDedupeCache = cacheManager.getCache<{ ts: number }>(
+  "play-event-dedupe",
+  20000,
+  PLAY_EVENT_DEDUPE_TTL_SECONDS,
+  { protected: true },
+);
 
 export const GET = withApiHandler(
   async (
@@ -36,9 +46,9 @@ export const GET = withApiHandler(
     }
 
     const { id } = await params;
-    const episodeId = parseInt(id, 10);
+    const episodeId = parsePositiveIntId(id);
 
-    if (isNaN(episodeId)) {
+    if (episodeId === null) {
       return NextResponse.json({ error: "无效的集数 ID" }, { status: 400 });
     }
 
@@ -172,21 +182,40 @@ export const GET = withApiHandler(
       subtitles: subtitles.length > 0 ? subtitles : undefined,
     };
 
-    // 播放统计防刷逻辑：24 小时内同一 IP 只计数一次
+    // 播放统计防刷逻辑：24 小时内同一用户或同一真实 IP 仅原子计数一次
     const ip = getClientIp(request);
     const userId = userPayload.userId;
-    const oneDayAgo = new Date();
-    oneDayAgo.setHours(oneDayAgo.getHours() - 24);
+    const oneDayAgo = new Date(Date.now() - PLAY_EVENT_DEDUPE_TTL_SECONDS * 1000);
 
     // 异步处理播放统计（不阻塞响应）
     (async () => {
       try {
+        const now = Date.now();
+        const userDedupeKey = `u:${episode.seriesId}:${userId}`;
+        const userClaimed = await playEventDedupeCache
+          .setIfAbsent(userDedupeKey, { ts: now }, PLAY_EVENT_DEDUPE_TTL_SECONDS)
+          .catch(() => true);
+        if (!userClaimed) {
+          return;
+        }
+
+        if (ip !== "unknown") {
+          const ipDedupeKey = `ip:${episode.seriesId}:${ip}`;
+          const ipClaimed = await playEventDedupeCache
+            .setIfAbsent(ipDedupeKey, { ts: now }, PLAY_EVENT_DEDUPE_TTL_SECONDS)
+            .catch(() => true);
+          if (!ipClaimed) {
+            return;
+          }
+        }
+
         const recentPlay = await prisma.playEvent.findFirst({
           where: {
             seriesId: episode.seriesId,
-            ip,
             createdAt: { gte: oneDayAgo },
+            OR: ip !== "unknown" ? [{ userId }, { ip }] : [{ userId }],
           },
+          select: { id: true },
         });
 
         // 如果 24 小时内没有播放记录，则增加计数

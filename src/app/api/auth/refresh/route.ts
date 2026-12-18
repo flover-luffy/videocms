@@ -2,11 +2,23 @@ import { NextRequest, NextResponse } from "next/server";
 import { verifyToken, signAccessToken, signRefreshToken } from "@/lib/auth/jwt";
 import { withApiHandler } from "@/lib/api-handler";
 import { setAuthCookies } from "@/lib/auth/cookies";
+import { prisma } from "@/lib/db";
 import {
-  addToBlacklist,
+  consumeRefreshTokenAtomically,
   invalidateAllUserTokens,
-  isBlacklisted,
 } from "@/lib/auth/token-blacklist";
+
+function clearAuthCookies(res: NextResponse): void {
+  const baseOptions = {
+    httpOnly: true,
+    secure: process.env.NODE_ENV === "production",
+    sameSite: "lax" as const,
+    maxAge: 0,
+  };
+  res.cookies.set("refresh_token", "", { ...baseOptions, path: "/api/auth" });
+  res.cookies.set("refresh_token", "", { ...baseOptions, path: "/" });
+  res.cookies.set("access_token", "", { ...baseOptions, path: "/" });
+}
 
 /**
  * 令牌刷新端点
@@ -20,45 +32,94 @@ export const POST = withApiHandler(async (request: NextRequest) => {
     return NextResponse.json({ error: "未提供刷新令牌" }, { status: 401 });
   }
 
-  // 验证刷新令牌
-  const payload = await verifyToken(refreshToken, { checkRevocation: false });
-  if (!payload || !payload.jti || !payload.exp) {
-    return NextResponse.json(
+  // 1. 严格校验签名、过期时间、iss/aud 及 tokenType === "refresh"
+  const payload = await verifyToken(refreshToken, {
+    checkRevocation: false,
+    expectedType: "refresh",
+  });
+  if (
+    !payload ||
+    !payload.jti ||
+    !payload.exp ||
+    typeof payload.iat !== "number"
+  ) {
+    const res = NextResponse.json(
       { error: "刷新令牌已过期或无效" },
       { status: 401 },
     );
+    clearAuthCookies(res);
+    return res;
   }
 
-  // 检查此刷新令牌是否已被撤销（使用统一的 TokenBlacklist）
-  const isRevoked = await isBlacklisted(refreshToken);
+  // 2. 查询用户最新状态（防止已删除/已降权/已全局失效用户继续换发新令牌）
+  const user = await prisma.user.findUnique({
+    where: { id: payload.userId },
+    select: {
+      id: true,
+      email: true,
+      role: true,
+      tokenInvalidatedAt: true,
+    },
+  });
 
-  if (isRevoked) {
-    // 检测到可疑的盗用行为（用已被注销的 token 继续刷新）
-    await invalidateAllUserTokens(payload.userId);
-    return NextResponse.json(
+  if (!user) {
+    const res = NextResponse.json(
+      { error: "账号不存在或已失效，请重新登录" },
+      { status: 401 },
+    );
+    clearAuthCookies(res);
+    return res;
+  }
+
+  // 3. 校验用户级全局失效时间 tokenInvalidatedAt（密码重置、盗用强制登出等）
+  if (user.tokenInvalidatedAt) {
+    const invalidatedTimestamp = Math.floor(
+      user.tokenInvalidatedAt.getTime() / 1000,
+    );
+    if (payload.iat < invalidatedTimestamp) {
+      const res = NextResponse.json(
+        { error: "会话已失效，请重新登录" },
+        { status: 401 },
+      );
+      clearAuthCookies(res);
+      return res;
+    }
+  }
+
+  // 4. 原子消费旧刷新令牌（消除并发 TOCTOU 竞态并检测重复使用）
+  const claimed = await consumeRefreshTokenAtomically(
+    refreshToken,
+    new Date(payload.exp * 1000),
+  );
+
+  if (!claimed) {
+    // 检测到可疑的盗用或并发复用行为：立即全局撤销该用户全部会话
+    await invalidateAllUserTokens(user.id);
+    const res = NextResponse.json(
       { error: "刷新令牌异常：检测到多次使用" },
       { status: 403 },
     );
+    clearAuthCookies(res);
+    return res;
   }
 
-  // 将旧 Token 拉黑（reason: token_rotation）
-  await addToBlacklist(refreshToken, new Date(payload.exp * 1000), "security");
-
-  // 签发全新的访问与刷新令牌
+  // 5. 使用数据库中的最新邮箱和角色签发全新双令牌
   const tokenPayload = {
-    userId: payload.userId,
-    email: payload.email,
-    role: payload.role,
+    userId: user.id,
+    email: user.email,
+    role: user.role,
   };
 
-  const newAccessToken = await signAccessToken(tokenPayload);
-  const newRefreshToken = await signRefreshToken(tokenPayload);
+  const [newAccessToken, newRefreshToken] = await Promise.all([
+    signAccessToken(tokenPayload),
+    signRefreshToken(tokenPayload),
+  ]);
 
   const res = NextResponse.json({
     user: {
-      id: payload.userId,
-      email: payload.email,
-      role: payload.role,
+      id: user.id,
+      email: user.email,
+      role: user.role,
     },
   });
 

@@ -1,5 +1,5 @@
 import { prisma } from "@/lib/db";
-import { cacheManager } from "@/lib/cache";
+import { atomicFixedWindowIncrement, cacheManager } from "@/lib/cache";
 import { AppError } from "@/lib/errors";
 import logger from "@/lib/logger";
 
@@ -38,18 +38,6 @@ const danmakuCache = cacheManager.getCache<DanmakuCacheEntry>(
   "danmaku",
   500,
   600, // 缓存 10 分钟
-);
-
-// ── 频率限制（防止弹幕刷屏） ──────────────────────
-interface RateLimitRecord {
-  count: number;
-  windowStart: number;
-}
-
-const rateLimitCache = cacheManager.getCache<RateLimitRecord>(
-  "danmaku-rate",
-  10000,
-  60,
 );
 
 /** 每个用户每分钟最多发送的弹幕数量 */
@@ -201,35 +189,24 @@ export class DanmakuService {
   }
 
   /**
-   * 频率限制检查
+   * 频率限制检查（原子固定窗口递增，消除并发竞态）
    * 每个用户每分钟最多发送 MAX_DANMAKU_PER_MINUTE 条弹幕
    */
   private static async enforceRateLimit(userId: number): Promise<void> {
     try {
       const rateLimitKey = `user:${userId}`;
-      const now = Date.now();
       const windowMs = 60 * 1000; // 1 分钟窗口
 
-      const record = await rateLimitCache.get(rateLimitKey);
+      const { count } = await atomicFixedWindowIncrement(
+        "danmaku-rate",
+        rateLimitKey,
+        windowMs,
+        10000,
+      );
 
-      if (record && now - record.windowStart < windowMs) {
-        if (record.count >= MAX_DANMAKU_PER_MINUTE) {
-          throw AppError.tooManyRequests(
-            `弹幕发送过于频繁，每分钟最多 ${MAX_DANMAKU_PER_MINUTE} 条`,
-          );
-        }
-        // 递增计数
-        await rateLimitCache.set(
-          rateLimitKey,
-          { count: record.count + 1, windowStart: record.windowStart },
-          60,
-        );
-      } else {
-        // 开启新窗口
-        await rateLimitCache.set(
-          rateLimitKey,
-          { count: 1, windowStart: now },
-          60,
+      if (count > MAX_DANMAKU_PER_MINUTE) {
+        throw AppError.tooManyRequests(
+          `弹幕发送过于频繁，每分钟最多 ${MAX_DANMAKU_PER_MINUTE} 条`,
         );
       }
     } catch (error) {

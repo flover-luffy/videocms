@@ -3,6 +3,7 @@ import { prisma } from "@/lib/db";
 import { withApiHandler } from "@/lib/api-handler";
 import { verifyToken } from "@/lib/auth/jwt";
 import { logger } from "@/lib/logger";
+import { parsePositiveIntId } from "@/lib/validation";
 
 /**
  * 检查用户是否有权访问特定系列
@@ -18,10 +19,10 @@ async function userHasAccessToSeries(
 
 export const GET = withApiHandler(async (request: NextRequest) => {
   const { searchParams } = new URL(request.url);
-  const seriesId = parseInt(searchParams.get("seriesId") || "", 10);
-  const episodeId = parseInt(searchParams.get("episodeId") || "", 10);
+  const seriesId = parsePositiveIntId(searchParams.get("seriesId"));
+  const episodeId = parsePositiveIntId(searchParams.get("episodeId"));
 
-  if (isNaN(seriesId) || isNaN(episodeId)) {
+  if (seriesId === null || episodeId === null) {
     return NextResponse.json({ error: "无效的参数" }, { status: 400 });
   }
 

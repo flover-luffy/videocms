@@ -31,6 +31,7 @@ const distributedBlacklistCache = cacheManager.getCache<{ blacklisted: true }>(
   "token-blacklist",
   50000,
   7 * 24 * 60 * 60,
+  { protected: true },
 );
 
 /**
@@ -129,6 +130,78 @@ export async function addToBlacklist(
   } catch (error) {
     // 如果数据库写入失败，至少内存缓存已生效
     console.error("[Token Blacklist] 数据库写入失败:", error);
+  }
+}
+
+/**
+ * 原子消费刷新令牌（防止并发 TOCTOU 竞态分裂多条会话链）
+ * @returns true 表示本次请求首次成功占坑消费；false 表示该令牌已被使用或已拉黑
+ */
+export async function consumeRefreshTokenAtomically(
+  token: string,
+  expiresAt: Date,
+): Promise<boolean> {
+  if (!token) return false;
+
+  // 1. 快速路径：本进程内存已存在
+  if (tokenBlacklist.has(token)) {
+    return false;
+  }
+
+  const ttlSeconds = Math.max(
+    1,
+    Math.ceil((expiresAt.getTime() - Date.now()) / 1000),
+  );
+
+  // 2. 分布式缓存原子占坑（Redis SET NX EX / 内存同步判断）
+  let claimedInCache = true;
+  try {
+    claimedInCache = await distributedBlacklistCache.setIfAbsent(
+      token,
+      { blacklisted: true },
+      ttlSeconds,
+    );
+  } catch (error) {
+    console.error(
+      "[Token Blacklist] 分布式原子占坑失败，回退至数据库唯一约束:",
+      error,
+    );
+    if (!shouldUseBlacklistDb) {
+      return false;
+    }
+  }
+
+  if (!claimedInCache) {
+    tokenBlacklist.set(token, true);
+    return false;
+  }
+
+  tokenBlacklist.set(token, true);
+
+  if (!shouldUseBlacklistDb) {
+    return true;
+  }
+
+  // 3. 数据库唯一约束原子插入（捕获 P2002 唯一冲突作为二次并发兜底）
+  try {
+    await prisma.tokenBlacklist.create({
+      data: {
+        token,
+        reason: "token_rotation",
+        expiresAt,
+      },
+    });
+    return true;
+  } catch (error) {
+    const code =
+      typeof error === "object" && error !== null && "code" in error
+        ? (error as { code?: string }).code
+        : undefined;
+    if (code === "P2002") {
+      return false;
+    }
+    console.error("[Token Blacklist] 原子拉黑数据库写入失败:", error);
+    throw error;
   }
 }
 

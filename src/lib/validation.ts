@@ -1,22 +1,61 @@
 import { z } from "zod";
 
+const STRICT_POSITIVE_INT_PATTERN = /^[1-9]\d*$/;
+const MAX_PG_INT4 = 2_147_483_647;
+
+/**
+ * 严格解析正整数路由/查询 ID，拒绝 "1.png"、"1abc" 等带后缀字符串及 32 位整型溢出
+ */
+export function parsePositiveIntId(
+  raw: string | number | null | undefined,
+): number | null {
+  if (typeof raw === "number") {
+    return Number.isSafeInteger(raw) && raw > 0 && raw <= MAX_PG_INT4
+      ? raw
+      : null;
+  }
+  if (typeof raw !== "string") return null;
+  if (!STRICT_POSITIVE_INT_PATTERN.test(raw)) return null;
+  const parsed = Number(raw);
+  return Number.isSafeInteger(parsed) && parsed > 0 && parsed <= MAX_PG_INT4
+    ? parsed
+    : null;
+}
+
+/**
+ * 归一化邮箱：去除首尾空白并统一转为小写，防止大小写差异绕过唯一性或查找失败
+ */
+export const NormalizedEmailSchema = z
+  .string()
+  .trim()
+  .email("无效的邮箱格式")
+  .transform((email) => email.toLowerCase());
+
 /**
  * 身份验证相关校验
  */
 export const LoginSchema = z.object({
-  email: z.string().email("无效的邮箱格式"),
+  email: NormalizedEmailSchema,
   password: z.string().min(1, "密码不能为空"),
 });
 
 export const RegisterSchema = z.object({
-  email: z.string().email("无效的邮箱格式"),
-  code: z.string().length(6, "验证码必须是 6 位数字"),
+  email: NormalizedEmailSchema,
+  code: z.string().regex(/^\d{6}$/, "验证码必须是 6 位数字"),
   password: z
     .string()
     .min(12, "密码至少需要 12 位")
     .regex(/[A-Z]/, "必须包含大写字母")
     .regex(/[0-9]/, "必须包含数字")
     .regex(/[!@#$%^&*]/, "必须包含特殊字符"),
+});
+
+export const ForgotPasswordSchema = z.object({
+  email: z
+    .string()
+    .trim()
+    .email("Invalid email format")
+    .transform((email) => email.toLowerCase()),
 });
 
 /**

@@ -3,7 +3,7 @@ import { verifyToken } from "@/lib/auth/jwt";
 import { getRequestAuthToken } from "@/lib/auth/request-token";
 import { requireUser } from "@/lib/auth/require-auth";
 import { withApiHandler } from "@/lib/api-handler";
-import { ProgressSchema } from "@/lib/validation";
+import { ProgressSchema, parsePositiveIntId } from "@/lib/validation";
 import { ProgressService } from "@/services/progress.service";
 import { logger } from "@/lib/logger";
 
@@ -24,8 +24,8 @@ export const GET = withApiHandler(async (request: NextRequest) => {
     return NextResponse.json({ error: "Missing episodeId" }, { status: 400 });
   }
 
-  const episodeId = Number.parseInt(episodeIdStr, 10);
-  if (!Number.isFinite(episodeId) || episodeId <= 0) {
+  const episodeId = parsePositiveIntId(episodeIdStr);
+  if (episodeId === null) {
     return NextResponse.json({ error: "Invalid episodeId" }, { status: 400 });
   }
 

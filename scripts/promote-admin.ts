@@ -27,10 +27,10 @@ async function promoteToAdmin(userId: number) {
       process.exit(0);
     }
 
-    // 更新用户角色
+    // 更新用户角色并刷新 tokenInvalidatedAt 使旧角色令牌失效
     await prisma.user.update({
       where: { id: userId },
-      data: { role: 'admin' },
+      data: { role: 'admin', tokenInvalidatedAt: new Date() },
     });
 
     // 审计日志

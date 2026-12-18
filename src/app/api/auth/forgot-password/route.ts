@@ -1,10 +1,11 @@
 ﻿import { NextRequest, NextResponse } from "next/server";
 import { createHash } from "crypto";
-import { z } from "zod";
 import { withApiHandler } from "@/lib/api-handler";
 import { prisma } from "@/lib/db";
 import { sendEmail } from "@/lib/email";
 import { createRateLimiter, RATE_LIMITS } from "@/lib/rate-limit";
+import { ForgotPasswordSchema } from "@/lib/validation";
+import { logger } from "@/lib/logger";
 
 const rateLimiter = createRateLimiter(RATE_LIMITS.auth);
 const MIN_RESPONSE_TIME_MS = 700;
@@ -12,10 +13,6 @@ const GENERIC_RESPONSE = {
   success: true,
   message: "If the email is registered, a reset link will be sent shortly.",
 };
-
-const ForgotPasswordSchema = z.object({
-  email: z.string().email("Invalid email format"),
-});
 
 function hashToken(token: string): string {
   return createHash("sha256").update(token).digest("hex");
@@ -50,8 +47,19 @@ export const POST = withApiHandler(async (request: NextRequest) => {
   const { email } = result.data;
 
   try {
-    const user = await prisma.user.findUnique({
-      where: { email },
+    const hasSmtp = Boolean(process.env.SMTP_HOST);
+    const isDevelopment = process.env.NODE_ENV === "development";
+
+    // 非开发环境未配置 SMTP 时，禁止生成或打印明文重置链接，记录告警并优雅返回
+    if (!hasSmtp && !isDevelopment) {
+      logger.warn(
+        "[ForgotPassword] SMTP_HOST is not configured in non-development environment; password reset email skipped",
+      );
+      return NextResponse.json(GENERIC_RESPONSE);
+    }
+
+    const user = await prisma.user.findFirst({
+      where: { email: { equals: email, mode: "insensitive" } },
       select: { id: true, email: true },
     });
 
@@ -78,9 +86,9 @@ export const POST = withApiHandler(async (request: NextRequest) => {
 
       const resetUrl = `${process.env.NEXT_PUBLIC_APP_URL || "http://localhost:3000"}/reset-password?token=${resetToken}`;
 
-      if (process.env.SMTP_HOST) {
+      if (hasSmtp) {
         await sendEmail({
-          to: email,
+          to: user.email,
           subject: "Password Reset Request - Rom's Cinema",
           html: `
             <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto;">
@@ -95,11 +103,14 @@ export const POST = withApiHandler(async (request: NextRequest) => {
             </div>
           `,
         });
-      } else {
-        console.info("[ForgotPassword] SMTP not configured, reset link generated in dev mode", {
-          email,
-          resetUrl,
-        });
+      } else if (isDevelopment) {
+        console.info(
+          "[ForgotPassword] SMTP not configured, reset link generated in dev mode",
+          {
+            email: user.email,
+            resetUrl,
+          },
+        );
       }
     }
 

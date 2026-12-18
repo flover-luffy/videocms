@@ -20,8 +20,8 @@ const adapter = new PrismaPg(pool as unknown as ConstructorParameters<typeof Pri
 const prisma = new PrismaClient({ adapter });
 
 async function main() {
-    // 优先从环境变量读取
-    const email = process.env.ADMIN_EMAIL;
+    // 优先从环境变量读取并做小写归一化
+    const email = process.env.ADMIN_EMAIL?.trim().toLowerCase();
     const password = process.env.ADMIN_PASSWORD;
 
     if (!email || !password) {
@@ -29,7 +29,9 @@ async function main() {
         process.exit(1);
     }
 
-    const existing = await prisma.user.findUnique({ where: { email } });
+    const existing = await prisma.user.findFirst({
+        where: { email: { equals: email, mode: "insensitive" } },
+    });
 
     if (!existing) {
         const hash = await bcrypt.hash(password, 12);

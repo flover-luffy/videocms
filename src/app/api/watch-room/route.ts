@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { withApiHandler } from "@/lib/api-handler";
 import { requireUser } from "@/lib/auth/require-auth";
 import { WatchRoomService } from "@/services/watch-room.service";
+import { AppError } from "@/lib/errors";
 import { logger } from "@/lib/logger";
 
 /**
@@ -32,6 +33,7 @@ export const POST = withApiHandler(async (req: NextRequest) => {
 
     return NextResponse.json({ success: true, data: room }, { status: 201 });
   } catch (error) {
+    if (error instanceof AppError) throw error;
     logger.error("创建观看房间失败", error);
     return NextResponse.json({ error: "创建观看房间失败" }, { status: 500 });
   }

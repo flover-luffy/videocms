@@ -7,9 +7,16 @@ import { withApiHandler } from "@/lib/api-handler";
 import { RegisterSchema } from "@/lib/validation";
 import { setAuthCookies } from "@/lib/auth/cookies";
 import { createRateLimiter, RATE_LIMITS } from "@/lib/rate-limit";
+import { atomicFixedWindowIncrement, resetFixedWindow } from "@/lib/cache";
 import { logger } from "@/lib/logger";
 
 const rateLimiter = createRateLimiter(RATE_LIMITS.auth);
+
+/** 统一注册失败文案，防止通过错误文案差异枚举已注册邮箱 */
+const REGISTER_FAILED_MESSAGE = "注册失败，请检查邮箱或验证码";
+/** 单条邮箱验证码最大失败尝试次数（达到上限立即作废） */
+const MAX_OTP_ATTEMPTS = 5;
+const OTP_ATTEMPT_WINDOW_MS = 10 * 60 * 1000;
 
 function hashToken(token: string): string {
   return createHash("sha256").update(token).digest("hex");
@@ -35,18 +42,25 @@ export const POST = withApiHandler(async (request: NextRequest) => {
   const { email, password } = result.data;
 
   try {
-    // 1. 检查是否存在
-    const existingUser = await prisma.user.findUnique({ where: { email } });
-    if (existingUser) {
+    // 1. 先按邮箱限制 6 位 OTP 校验失败次数，达到上限立即作废当前验证码
+    const { count: otpAttempts } = await atomicFixedWindowIncrement(
+      "register-otp-attempts",
+      email,
+      OTP_ATTEMPT_WINDOW_MS,
+      10000,
+    );
+
+    if (otpAttempts > MAX_OTP_ATTEMPTS) {
+      await prisma.verificationToken.deleteMany({ where: { email } });
       return NextResponse.json(
-        { error: "注册失败，请检查邮箱或验证码" },
+        { error: REGISTER_FAILED_MESSAGE },
         { status: 400 },
       );
     }
 
-    // 2. 校验验证码
+    // 2. 先校验并原子一次性消费验证码（避免未验证前直接暴露邮箱是否已注册）
     const codeHash = hashToken(result.data.code);
-    const validToken = await prisma.verificationToken.findFirst({
+    const consumed = await prisma.verificationToken.deleteMany({
       where: {
         email,
         token: codeHash,
@@ -54,14 +68,33 @@ export const POST = withApiHandler(async (request: NextRequest) => {
       },
     });
 
-    if (!validToken) {
-      return NextResponse.json({ error: "验证码错误或已过期" }, { status: 400 });
+    if (consumed.count === 0) {
+      if (otpAttempts >= MAX_OTP_ATTEMPTS) {
+        // 连续失败达到 5 次，强制作废该邮箱全部有效验证码，要求重新获取
+        await prisma.verificationToken.deleteMany({ where: { email } });
+      }
+      return NextResponse.json(
+        { error: REGISTER_FAILED_MESSAGE },
+        { status: 400 },
+      );
     }
 
-    // 验证成功，立马废弃该验证码
-    await prisma.verificationToken.delete({ where: { id: validToken.id } });
+    // 验证成功，重置该邮箱的失败尝试计数
+    await resetFixedWindow("register-otp-attempts", email);
 
-    // 3. 创建用户（安全固定：注册只能创建普通用户，管理员需通过后台提权）
+    // 3. 检查邮箱是否已存在（大小写不敏感，兼容历史数据；返回与验证码错误完全一致的文案）
+    const existingUser = await prisma.user.findFirst({
+      where: { email: { equals: email, mode: "insensitive" } },
+      select: { id: true },
+    });
+    if (existingUser) {
+      return NextResponse.json(
+        { error: REGISTER_FAILED_MESSAGE },
+        { status: 400 },
+      );
+    }
+
+    // 4. 创建用户（安全固定：注册只能创建普通用户，管理员需通过后台提权）
     const salt = await bcrypt.genSalt(12);
     const hash = await bcrypt.hash(password, salt);
 
@@ -72,7 +105,7 @@ export const POST = withApiHandler(async (request: NextRequest) => {
       },
     });
 
-    // 4. 签发 Token
+    // 5. 签发 Token
     const tokenPayload = {
       userId: newUser.id,
       email: newUser.email,
@@ -87,11 +120,21 @@ export const POST = withApiHandler(async (request: NextRequest) => {
       user: { id: newUser.id, email: newUser.email, role: newUser.role },
     });
 
-    // 5. 统一写入双 Token HttpOnly Cookie（与 login 行为一致）
+    // 6. 统一写入双 Token HttpOnly Cookie（与 login 行为一致）
     setAuthCookies(res, { accessToken, refreshToken });
 
     return res;
   } catch (error) {
+    const code =
+      typeof error === "object" && error !== null && "code" in error
+        ? (error as { code?: string }).code
+        : undefined;
+    if (code === "P2002") {
+      return NextResponse.json(
+        { error: REGISTER_FAILED_MESSAGE },
+        { status: 400 },
+      );
+    }
     logger.error("用户注册失败", error);
     return NextResponse.json({ error: "用户注册失败" }, { status: 500 });
   }

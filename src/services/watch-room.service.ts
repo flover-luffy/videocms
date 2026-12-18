@@ -2,6 +2,27 @@ import logger from "@/lib/logger";
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db";
 import { AppError } from "@/lib/errors";
+import { getRedisClient, withDistributedLock } from "@/lib/cache";
+import { maskEmail } from "@/lib/utils";
+
+export const WATCH_ROOM_EVENTS_CHANNEL = "videocms:watch-room:events";
+
+export type WatchRoomControlEvent =
+  | { type: "room_closed"; roomId: string }
+  | { type: "member_left"; roomId: string; userId: number };
+
+async function publishWatchRoomEvent(
+  event: WatchRoomControlEvent,
+): Promise<void> {
+  const redis = getRedisClient();
+  if (!redis) return;
+
+  try {
+    await redis.publish(WATCH_ROOM_EVENTS_CHANNEL, JSON.stringify(event));
+  } catch (error) {
+    logger.warn("[WatchRoomService] Failed to publish WS control event:", error);
+  }
+}
 
 // ── 房间状态常量 ──────────────────────────────────
 export const ROOM_STATUS = {
@@ -55,54 +76,80 @@ export class WatchRoomService {
    */
   static async createRoom(input: CreateRoomInput): Promise<RoomInfo> {
     try {
-      // 1. 检查用户活跃房间数限制
-      const activeRoomCount = await prisma.watchRoom.count({
-        where: {
-          hostId: input.hostId,
-          status: { not: ROOM_STATUS.CLOSED },
-        },
-      });
+      const createdRoom = await withDistributedLock(
+        `watch-room:create:${input.hostId}`,
+        10,
+        async () => {
+          return prisma.$transaction(
+            async (tx) => {
+              // 1. 在串行化事务中检查用户活跃房间数限制，防止并发突破上限
+              const activeRoomCount = await tx.watchRoom.count({
+                where: {
+                  hostId: input.hostId,
+                  status: { not: ROOM_STATUS.CLOSED },
+                },
+              });
 
-      if (activeRoomCount >= MAX_ACTIVE_ROOMS_PER_USER) {
-        throw AppError.badRequest(
-          `At most ${MAX_ACTIVE_ROOMS_PER_USER} active rooms are allowed per user`,
-        );
-      }
+              if (activeRoomCount >= MAX_ACTIVE_ROOMS_PER_USER) {
+                throw AppError.badRequest(
+                  `At most ${MAX_ACTIVE_ROOMS_PER_USER} active rooms are allowed per user`,
+                );
+              }
 
-      const episode = await prisma.episode.findUnique({
-        where: { id: input.episodeId },
-        select: { id: true, seriesId: true },
-      });
-      if (!episode || episode.seriesId !== input.seriesId) {
-        throw AppError.notFound("Episode does not belong to the series or does not exist");
-      }
+              const episode = await tx.episode.findUnique({
+                where: { id: input.episodeId },
+                select: { id: true, seriesId: true },
+              });
+              if (!episode || episode.seriesId !== input.seriesId) {
+                throw AppError.notFound(
+                  "Episode does not belong to the series or does not exist",
+                );
+              }
 
-      // 3. 创建房间 + 房主自动加入
-      const room = await prisma.watchRoom.create({
-        data: {
-          name: input.name?.trim().slice(0, 50) || "一起看",
-          hostId: input.hostId,
-          seriesId: input.seriesId,
-          episodeId: input.episodeId,
-          status: ROOM_STATUS.WAITING,
-          members: {
-            create: { userId: input.hostId },
-          },
-        },
-        include: {
-          members: {
-            include: {
-              user: { select: { id: true, email: true } },
+              // 3. 创建房间 + 房主自动加入
+              const room = await tx.watchRoom.create({
+                data: {
+                  name: input.name?.trim().slice(0, 50) || "一起看",
+                  hostId: input.hostId,
+                  seriesId: input.seriesId,
+                  episodeId: input.episodeId,
+                  status: ROOM_STATUS.WAITING,
+                  members: {
+                    create: { userId: input.hostId },
+                  },
+                },
+                include: {
+                  members: {
+                    include: {
+                      user: { select: { id: true, email: true } },
+                    },
+                  },
+                },
+              });
+
+              return this.formatRoomInfo(room);
             },
-          },
+            { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
+          );
         },
-      });
+      );
 
-      return this.formatRoomInfo(room);
+      if (!createdRoom) {
+        throw AppError.tooManyRequests("房间创建请求过于频繁，请稍后重试");
+      }
+
+      return createdRoom;
     } catch (error) {
       // AppError 已经包含详细信息，直接重新抛出
       if (error instanceof AppError) {
         throw error;
+      }
+      const code =
+        typeof error === "object" && error !== null && "code" in error
+          ? (error as { code?: string }).code
+          : undefined;
+      if (code === "P2034") {
+        throw AppError.tooManyRequests("并发创建房间冲突，请稍后重试");
       }
       logger.error("[WatchRoomService] Failed to create room:", error);
       throw new AppError(
@@ -208,6 +255,7 @@ export class WatchRoomService {
           where: { id: roomId },
           data: { status: ROOM_STATUS.CLOSED },
         });
+        await publishWatchRoomEvent({ type: "room_closed", roomId });
         return;
       }
 
@@ -215,6 +263,7 @@ export class WatchRoomService {
       await prisma.watchRoomMember.deleteMany({
         where: { roomId, userId },
       });
+      await publishWatchRoomEvent({ type: "member_left", roomId, userId });
     } catch (error) {
       // AppError 已经包含详细信息，直接重新抛出
       if (error instanceof AppError) {
@@ -249,6 +298,7 @@ export class WatchRoomService {
         where: { id: roomId },
         data: { status: ROOM_STATUS.CLOSED },
       });
+      await publishWatchRoomEvent({ type: "room_closed", roomId });
     } catch (error) {
       // AppError 已经包含详细信息，直接重新抛出
       if (error instanceof AppError) {
@@ -312,26 +362,53 @@ export class WatchRoomService {
     episodeId?: number,
   ): Promise<void> {
     try {
+      if (status === ROOM_STATUS.CLOSED) {
+        throw AppError.badRequest("Invalid playback status");
+      }
+
       const room = await prisma.watchRoom.findUnique({
         where: { id: roomId },
-        select: { hostId: true },
+        select: { hostId: true, status: true, seriesId: true },
       });
 
       if (!room) {
         throw AppError.notFound("Room not found");
       }
+      if (room.status === ROOM_STATUS.CLOSED) {
+        throw AppError.badRequest("Room is closed");
+      }
       if (room.hostId !== hostId) {
         throw AppError.forbidden("只有房主可以控制播放");
       }
 
-      await prisma.watchRoom.update({
-        where: { id: roomId },
+      if (episodeId !== undefined) {
+        const episode = await prisma.episode.findFirst({
+          where: { id: episodeId, seriesId: room.seriesId },
+          select: { id: true },
+        });
+        if (!episode) {
+          throw AppError.badRequest(
+            "Episode does not belong to the room series",
+          );
+        }
+      }
+
+      const updated = await prisma.watchRoom.updateMany({
+        where: {
+          id: roomId,
+          hostId,
+          status: { not: ROOM_STATUS.CLOSED },
+        },
         data: {
           status,
           currentTime,
           ...(episodeId !== undefined && { episodeId }),
         },
       });
+
+      if (updated.count === 0) {
+        throw AppError.badRequest("Room is closed");
+      }
     } catch (error) {
       // AppError 已经包含详细信息，直接重新抛出
       if (error instanceof AppError) {
@@ -351,16 +428,34 @@ export class WatchRoomService {
     try {
       const expiry = new Date(Date.now() - ROOM_EXPIRY_HOURS * 60 * 60 * 1000);
 
-      const result = await prisma.watchRoom.updateMany({
+      const expiredRooms = await prisma.watchRoom.findMany({
         where: {
           status: { not: ROOM_STATUS.CLOSED },
           updatedAt: { lt: expiry },
+        },
+        select: { id: true },
+      });
+
+      if (expiredRooms.length === 0) {
+        return 0;
+      }
+
+      const expiredIds = expiredRooms.map((r) => r.id);
+      const result = await prisma.watchRoom.updateMany({
+        where: {
+          id: { in: expiredIds },
+          status: { not: ROOM_STATUS.CLOSED },
         },
         data: { status: ROOM_STATUS.CLOSED },
       });
 
       if (result.count > 0) {
         logger.info(`[WatchRoom] Cleaned ${result.count} expired rooms`);
+        await Promise.all(
+          expiredIds.map((roomId) =>
+            publishWatchRoomEvent({ type: "room_closed", roomId }),
+          ),
+        );
       }
 
       return result.count;
@@ -402,7 +497,7 @@ export class WatchRoomService {
       memberCount: room.members.length,
       members: room.members.map((m) => ({
         userId: m.user.id,
-        email: m.user.email,
+        email: maskEmail(m.user.email),
         joinedAt: m.joinedAt.toISOString(),
       })),
     };

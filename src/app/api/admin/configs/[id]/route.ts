@@ -3,7 +3,7 @@ import { prisma } from "@/lib/db";
 import { withApiHandler } from "@/lib/api-handler";
 import { encrypt } from "@/lib/encryption";
 import { requireAdmin } from "@/lib/auth/require-auth";
-import { ConfigSchema } from "@/lib/validation";
+import { ConfigSchema, parsePositiveIntId } from "@/lib/validation";
 import { assertAllowedOutboundUrl } from "@/lib/url-security";
 
 /**
@@ -17,9 +17,9 @@ export const DELETE = withApiHandler(
   ) => {
     await requireAdmin(request);
     const { id } = await context.params;
-    const configId = parseInt(id, 10);
+    const configId = parsePositiveIntId(id);
 
-    if (isNaN(configId)) {
+    if (configId === null) {
       return NextResponse.json({ error: "Invalid config ID" }, { status: 400 });
     }
 
@@ -65,9 +65,9 @@ export const PUT = withApiHandler(
   ) => {
     await requireAdmin(request);
     const { id } = await context.params;
-    const configId = parseInt(id, 10);
+    const configId = parsePositiveIntId(id);
 
-    if (isNaN(configId)) {
+    if (configId === null) {
       return NextResponse.json({ error: "Invalid config ID" }, { status: 400 });
     }
 

@@ -6,6 +6,7 @@ import { verifyToken } from "@/lib/auth/jwt";
 import { getRequestAuthToken } from "@/lib/auth/request-token";
 import { decrypt, isEncrypted } from "@/lib/encryption";
 import { logger } from "@/lib/logger";
+import { parsePositiveIntId } from "@/lib/validation";
 
 export const GET = withApiHandler(
   async (
@@ -25,9 +26,9 @@ export const GET = withApiHandler(
       );
     }
     const { id } = await context.params;
-    const trackId = parseInt(id, 10);
+    const trackId = parsePositiveIntId(id);
 
-    if (isNaN(trackId)) {
+    if (trackId === null) {
       return NextResponse.json({ error: "Invalid track ID" }, { status: 400 });
     }
 

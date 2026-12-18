@@ -13,8 +13,8 @@ export async function GET(request: NextRequest) {
   const { text, data } = generateCaptcha();
   const captchaId = randomUUID();
 
-  // 存入缓存
-  setCaptcha(captchaId, text);
+  // 存入分布式缓存
+  await setCaptcha(captchaId, text);
 
   if (process.env.NODE_ENV === "development") {
     console.info(

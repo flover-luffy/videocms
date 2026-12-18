@@ -1,6 +1,7 @@
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import { verifyToken } from "@/lib/auth/jwt";
+import { prisma } from "@/lib/db";
 import AdminClient from "./AdminClient";
 
 export default async function AdminPage() {
@@ -12,6 +13,14 @@ export default async function AdminPage() {
 
   const payload = await verifyToken(token);
   if (!payload || payload.role !== "admin") {
+    redirect("/login?callbackUrl=/admin");
+  }
+
+  const user = await prisma.user.findUnique({
+    where: { id: payload.userId },
+    select: { role: true },
+  });
+  if (!user || user.role !== "admin") {
     redirect("/login?callbackUrl=/admin");
   }
 

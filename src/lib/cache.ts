@@ -13,6 +13,7 @@ import { randomUUID } from "node:crypto";
 export interface ICache<T extends object> {
   get(key: string): Promise<T | null>;
   set(key: string, value: T, ttlSeconds?: number): Promise<void>;
+  setIfAbsent(key: string, value: T, ttlSeconds?: number): Promise<boolean>;
   delete(key: string): Promise<boolean>;
   clear(): Promise<void>;
   size(): Promise<number>;
@@ -22,6 +23,11 @@ export interface ICache<T extends object> {
     fn: () => Promise<T>,
     ttlSeconds?: number,
   ): Promise<T | null>;
+}
+
+export interface CacheOptions {
+  /** 受保护缓存（安全/限流/幂等/验证码等），不会被 clearAll() 误清空 */
+  protected?: boolean;
 }
 
 // 同步缓存接口 (仅适用于 MemoryCache)
@@ -68,6 +74,18 @@ class MemoryCache<T extends object> implements ICache<T>, ISyncCache<T> {
 
   async set(key: string, value: T, ttlSeconds?: number): Promise<void> {
     this.setSync(key, value, ttlSeconds);
+  }
+
+  async setIfAbsent(
+    key: string,
+    value: T,
+    ttlSeconds?: number,
+  ): Promise<boolean> {
+    if (this.cache.get(key) !== undefined) {
+      return false;
+    }
+    this.setSync(key, value, ttlSeconds);
+    return true;
   }
 
   async delete(key: string): Promise<boolean> {
@@ -130,9 +148,14 @@ const shouldUseRedis =
   process.env.NODE_ENV !== "test" &&
   Boolean(process.env.REDIS_URL);
 
+type FixedWindowRecord = { count: number; resetTime: number };
+
 const globalForRedis = globalThis as unknown as {
   redisClient: Redis | undefined;
   memoryLocks: Map<string, { owner: string; expiresAt: number }> | undefined;
+  memoryCounters:
+    | Map<string, LRUCache<string, FixedWindowRecord>>
+    | undefined;
 };
 
 let redisClient: Redis | null = globalForRedis.redisClient || null;
@@ -178,16 +201,19 @@ if (!redisClient && shouldUseRedis && process.env.REDIS_URL) {
 class RedisCache<T extends object> implements ICache<T> {
   private readonly defaultTTLSeconds: number;
   private readonly prefix: string;
+  private readonly storeStale: boolean;
   private client: Redis;
 
   constructor(
     client: Redis,
     namespace: string,
     defaultTTLSeconds: number = 300,
+    storeStale: boolean = true,
   ) {
     this.client = client;
     this.prefix = `videocms:cache:${namespace}:`;
     this.defaultTTLSeconds = defaultTTLSeconds;
+    this.storeStale = storeStale;
   }
 
   private getKey(key: string) {
@@ -231,14 +257,44 @@ class RedisCache<T extends object> implements ICache<T> {
   }
 
   async set(key: string, value: T, ttlSeconds?: number): Promise<void> {
-    const ttl = ttlSeconds !== undefined ? ttlSeconds : this.defaultTTLSeconds;
+    const ttl = Math.max(
+      1,
+      Math.ceil(ttlSeconds !== undefined ? ttlSeconds : this.defaultTTLSeconds),
+    );
     try {
-      await this.client.set(this.getKey(key), JSON.stringify(value), "EX", ttl);
-      // Stale副本设置为主键TTL的3倍，防止内存无限增长
-      const staleTTL = ttl * 3;
-      await this.client.set(`${this.getKey(key)}:stale`, JSON.stringify(value), "EX", staleTTL);
+      const serialized = JSON.stringify(value);
+      await this.client.set(this.getKey(key), serialized, "EX", ttl);
+      if (this.storeStale) {
+        // Stale副本设置为主键TTL的3倍，防止内存无限增长
+        const staleTTL = ttl * 3;
+        await this.client.set(`${this.getKey(key)}:stale`, serialized, "EX", staleTTL);
+      }
     } catch (err) {
       console.error(`[Cache:Redis] set 失败: ${key}`, err);
+    }
+  }
+
+  async setIfAbsent(
+    key: string,
+    value: T,
+    ttlSeconds?: number,
+  ): Promise<boolean> {
+    const ttl = Math.max(
+      1,
+      Math.ceil(ttlSeconds !== undefined ? ttlSeconds : this.defaultTTLSeconds),
+    );
+    try {
+      const result = await this.client.set(
+        this.getKey(key),
+        JSON.stringify(value),
+        "EX",
+        ttl,
+        "NX",
+      );
+      return result === "OK";
+    } catch (err) {
+      console.error(`[Cache:Redis] setIfAbsent 失败: ${key}`, err);
+      throw err;
     }
   }
 
@@ -324,9 +380,11 @@ class RedisCache<T extends object> implements ICache<T> {
 // ============== 路由管理器 ==============
 class CacheManager {
   private caches: Map<string, ICache<object>>;
+  private protectedCaches: Set<string>;
 
   constructor() {
     this.caches = new Map();
+    this.protectedCaches = new Set();
   }
 
   /** 获取或创建命名缓存实例，自动决定使用 redis 还是 memory */
@@ -334,7 +392,12 @@ class CacheManager {
     name: string,
     maxSize: number = 1000,
     defaultTTLSeconds: number = 300,
+    options?: CacheOptions,
   ): ICache<T> {
+    if (options?.protected) {
+      this.protectedCaches.add(name);
+    }
+
     if (!this.caches.has(name)) {
       let cacheInstance: ICache<object>;
       if (redisClient) {
@@ -342,6 +405,7 @@ class CacheManager {
           redisClient,
           name,
           defaultTTLSeconds,
+          !options?.protected,
         );
       } else {
         cacheInstance = new MemoryCache<object>(maxSize, defaultTTLSeconds);
@@ -353,8 +417,14 @@ class CacheManager {
     return this.caches.get(name) as ICache<T>;
   }
 
-  async clearAll(): Promise<void> {
-    for (const cache of this.caches.values()) {
+  /**
+   * 清空缓存（默认仅清空业务缓存，跳过安全/限流/幂等/黑名单等受保护命名空间）
+   */
+  async clearAll(includeProtected: boolean = false): Promise<void> {
+    for (const [name, cache] of this.caches.entries()) {
+      if (!includeProtected && this.protectedCaches.has(name)) {
+        continue;
+      }
       await cache.clear();
     }
   }
@@ -371,47 +441,252 @@ class CacheManager {
 // 全局缓存管理器实例
 export const cacheManager = new CacheManager();
 
+export function getRedisClient(): Redis | null {
+  return redisClient;
+}
+
+export function createRedisSubscriber(): Redis | null {
+  if (!redisClient) return null;
+  return redisClient.duplicate();
+}
+
 const memoryLocks = globalForRedis.memoryLocks || new Map<string, { owner: string; expiresAt: number }>();
+const memoryCounters =
+  globalForRedis.memoryCounters ||
+  new Map<string, LRUCache<string, FixedWindowRecord>>();
 if (process.env.NODE_ENV !== "production") {
   globalForRedis.memoryLocks = memoryLocks;
+  globalForRedis.memoryCounters = memoryCounters;
 }
+
+const REDIS_FIXED_WINDOW_INCR_LUA = `
+local current = redis.call('INCR', KEYS[1])
+local ttl = redis.call('PTTL', KEYS[1])
+if current == 1 or ttl < 0 then
+  redis.call('PEXPIRE', KEYS[1], ARGV[1])
+  ttl = tonumber(ARGV[1])
+end
+return {current, ttl}
+`;
+
+function getMemoryCounterStore(
+  namespace: string,
+  maxSize: number,
+  windowMs: number,
+): LRUCache<string, FixedWindowRecord> {
+  let store = memoryCounters.get(namespace);
+  if (!store) {
+    store = new LRUCache<string, FixedWindowRecord>({
+      max: maxSize,
+      ttl: windowMs,
+    });
+    memoryCounters.set(namespace, store);
+  }
+  return store;
+}
+
+function getCounterRedisKey(namespace: string, key: string): string {
+  return `videocms:sec:counter:${namespace}:${key}`;
+}
+
+/**
+ * 原子固定窗口计数递增（Redis 使用 Lua INCR+PEXPIRE，内存回退为无 await 同步操作）
+ * 与业务缓存隔离，不会被 cacheManager.clearAll() 清空
+ */
+export async function atomicFixedWindowIncrement(
+  namespace: string,
+  key: string,
+  windowMs: number,
+  maxSize: number = 10000,
+): Promise<FixedWindowRecord> {
+  const safeWindowMs = Math.max(1000, Math.ceil(windowMs));
+
+  if (redisClient) {
+    try {
+      const redisKey = getCounterRedisKey(namespace, key);
+      const res = (await redisClient.eval(
+        REDIS_FIXED_WINDOW_INCR_LUA,
+        1,
+        redisKey,
+        String(safeWindowMs),
+      )) as [number | string, number | string];
+      const count = Number(res[0]);
+      const ttlMs = Math.max(1, Number(res[1]));
+      return {
+        count,
+        resetTime: Date.now() + ttlMs,
+      };
+    } catch (error) {
+      console.error(
+        `[Cache:Counter] Redis 原子计数失败，回退至内存 (${namespace}):`,
+        error,
+      );
+    }
+  }
+
+  const store = getMemoryCounterStore(namespace, maxSize, safeWindowMs);
+  const now = Date.now();
+  const existing = store.get(key);
+  if (existing && now < existing.resetTime) {
+    const next: FixedWindowRecord = {
+      count: existing.count + 1,
+      resetTime: existing.resetTime,
+    };
+    store.set(key, next, { ttl: Math.max(1, existing.resetTime - now) });
+    return next;
+  }
+
+  const next: FixedWindowRecord = {
+    count: 1,
+    resetTime: now + safeWindowMs,
+  };
+  store.set(key, next, { ttl: safeWindowMs });
+  return next;
+}
+
+/**
+ * 查询当前固定窗口计数（不递增）
+ */
+export async function getFixedWindowCount(
+  namespace: string,
+  key: string,
+): Promise<FixedWindowRecord | null> {
+  if (redisClient) {
+    try {
+      const redisKey = getCounterRedisKey(namespace, key);
+      const [rawCount, rawTtl] = await Promise.all([
+        redisClient.get(redisKey),
+        redisClient.pttl(redisKey),
+      ]);
+      if (rawCount === null) return null;
+      const count = Number(rawCount);
+      if (!Number.isFinite(count) || count <= 0 || rawTtl <= 0) {
+        return null;
+      }
+      return { count, resetTime: Date.now() + rawTtl };
+    } catch (error) {
+      console.error(
+        `[Cache:Counter] Redis 读取计数失败，回退至内存 (${namespace}):`,
+        error,
+      );
+    }
+  }
+
+  const store = memoryCounters.get(namespace);
+  if (!store) return null;
+  const existing = store.get(key);
+  if (!existing || Date.now() >= existing.resetTime) {
+    return null;
+  }
+  return existing;
+}
+
+/**
+ * 重置/删除固定窗口计数
+ */
+export async function resetFixedWindow(
+  namespace: string,
+  key: string,
+): Promise<void> {
+  memoryCounters.get(namespace)?.delete(key);
+  if (redisClient) {
+    try {
+      await redisClient.del(getCounterRedisKey(namespace, key));
+    } catch (error) {
+      console.error(`[Cache:Counter] Redis 重置计数失败 (${namespace}):`, error);
+    }
+  }
+}
+
+const REDIS_RENEW_LOCK_LUA =
+  "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('expire', KEYS[1], ARGV[2]) else return 0 end";
+const REDIS_RELEASE_LOCK_LUA =
+  "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end";
 
 export async function withDistributedLock<T>(
   name: string,
   ttlSeconds: number,
-  task: () => Promise<T>,
+  task: (signal: AbortSignal) => Promise<T>,
+  options?: { signal?: AbortSignal },
 ): Promise<T | null> {
+  const safeTtlSeconds = Math.max(5, Math.ceil(ttlSeconds));
   const key = `videocms:lock:${name}`;
   const owner = randomUUID();
+  const controller = new AbortController();
+
+  const externalSignal = options?.signal;
+  const onExternalAbort = () => {
+    controller.abort(externalSignal?.reason ?? new Error("Operation cancelled"));
+  };
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      return null;
+    }
+    externalSignal.addEventListener("abort", onExternalAbort, { once: true });
+  }
+
+  const renewIntervalMs = Math.max(1000, Math.floor((safeTtlSeconds * 1000) / 3));
 
   if (redisClient) {
-    const acquired = await redisClient.set(key, owner, "EX", ttlSeconds, "NX");
+    const client = redisClient;
+    const acquired = await client.set(key, owner, "EX", safeTtlSeconds, "NX");
     if (acquired !== "OK") {
+      externalSignal?.removeEventListener("abort", onExternalAbort);
       return null;
     }
 
+    const renewTimer = setInterval(() => {
+      void client
+        .eval(REDIS_RENEW_LOCK_LUA, 1, key, owner, String(safeTtlSeconds))
+        .then((res) => {
+          if (Number(res) !== 1 && !controller.signal.aborted) {
+            logger.warn(`[Lock] 分布式锁续租失败，锁已丢失: ${name}`);
+            controller.abort(new Error(`Distributed lock lost: ${name}`));
+          }
+        })
+        .catch((err) => {
+          logger.error(`[Lock] 分布式锁续租异常 (${name}):`, err);
+        });
+    }, renewIntervalMs);
+    renewTimer.unref?.();
+
     try {
-      return await task();
+      return await task(controller.signal);
     } finally {
-      await redisClient.eval(
-        "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end",
-        1,
-        key,
-        owner,
-      );
+      clearInterval(renewTimer);
+      externalSignal?.removeEventListener("abort", onExternalAbort);
+      await client
+        .eval(REDIS_RELEASE_LOCK_LUA, 1, key, owner)
+        .catch((err) => {
+          logger.error(`[Lock] 分布式锁释放失败 (${name}):`, err);
+        });
     }
   }
 
   const now = Date.now();
   const existing = memoryLocks.get(key);
   if (existing && existing.expiresAt > now) {
+    externalSignal?.removeEventListener("abort", onExternalAbort);
     return null;
   }
 
-  memoryLocks.set(key, { owner, expiresAt: now + ttlSeconds * 1000 });
+  memoryLocks.set(key, { owner, expiresAt: now + safeTtlSeconds * 1000 });
+  const renewTimer = setInterval(() => {
+    const current = memoryLocks.get(key);
+    if (current?.owner === owner) {
+      current.expiresAt = Date.now() + safeTtlSeconds * 1000;
+    } else if (!controller.signal.aborted) {
+      logger.warn(`[Lock] 内存锁续租失败，锁已丢失: ${name}`);
+      controller.abort(new Error(`Memory lock lost: ${name}`));
+    }
+  }, renewIntervalMs);
+  renewTimer.unref?.();
+
   try {
-    return await task();
+    return await task(controller.signal);
   } finally {
+    clearInterval(renewTimer);
+    externalSignal?.removeEventListener("abort", onExternalAbort);
     const current = memoryLocks.get(key);
     if (current?.owner === owner) {
       memoryLocks.delete(key);
@@ -427,14 +702,14 @@ export const tmdbMetadataCache = cacheManager.getCache<object>(
 ); // 1 小时
 export const searchCache = cacheManager.getCache<object>("search", 200, 300); // 5 分钟
 
-// 类型断言：支持同步操作（用于 MemoryCache）
-// ============== 速率限制缓存（单体部署，使用内存） ==============
+// ============== 速率限制缓存（受保护，不会被 clearAll 清空） ==============
 // 用于 send-code 路由的时间戳缓存
 type TimestampRecord = { ts: number }; // 包装为对象，满足 ICache<T extends object> 的要求
 const sendCodeCacheInstance = cacheManager.getCache<TimestampRecord>(
   "send-code-limit",
   10000,
   60,
+  { protected: true },
 );
 export const sendCodeCache = sendCodeCacheInstance;
 

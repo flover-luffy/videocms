@@ -4,7 +4,7 @@ export const metadata = {
 };
 
 export default function RefundPolicyPage() {
-  const adminEmail = process.env.ADMIN_EMAIL || "";
+  const supportEmail = process.env.SUPPORT_EMAIL || "";
 
   return (
     <div className="mx-auto max-w-4xl px-[4vw] py-24 text-slate-300">
@@ -45,9 +45,13 @@ export default function RefundPolicyPage() {
           <h2 className="mb-3 text-lg font-bold text-white">5. 联系客服寻求帮助</h2>
           <p>
             如果您认为账单有误，或在访问购买的内容时遇到严重的技术问题，请立即联系我们的支持团队：{" "}
-            <a href={`mailto:${adminEmail}`} className="text-amber-500 hover:underline">
-              {adminEmail}
-            </a>
+            {supportEmail ? (
+              <a href={`mailto:${supportEmail}`} className="text-amber-500 hover:underline">
+                {supportEmail}
+              </a>
+            ) : (
+              <span className="text-slate-400">（暂未配置客服邮箱）</span>
+            )}
           </p>
         </section>
       </div>
@@ -91,9 +95,13 @@ export default function RefundPolicyPage() {
           <h2 className="mb-3 text-lg font-bold text-white">5. Contact Us for Assistance</h2>
           <p>
             If you believe you have been billed in error or face a severe technical issue accessing your purchased content, please reach out to our support team immediately at:{" "}
-            <a href={`mailto:${adminEmail}`} className="text-amber-500 hover:underline">
-              {adminEmail}
-            </a>
+            {supportEmail ? (
+              <a href={`mailto:${supportEmail}`} className="text-amber-500 hover:underline">
+                {supportEmail}
+              </a>
+            ) : (
+              <span className="text-slate-400">(Support email not configured)</span>
+            )}
           </p>
         </section>
       </div>

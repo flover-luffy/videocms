@@ -1,5 +1,10 @@
 import { describe, it, expect } from "vitest";
-import { RegisterSchema, LoginSchema } from "./validation";
+import {
+  RegisterSchema,
+  LoginSchema,
+  ForgotPasswordSchema,
+  parsePositiveIntId,
+} from "./validation";
 
 describe("Validation Schemas", () => {
   describe("LoginSchema", () => {
@@ -10,6 +15,17 @@ describe("Validation Schemas", () => {
         password: "short", // 即使密码很弱也应该能过 Schema (为了兼容历史账号登录)
       });
       expect(result.success).toBe(true);
+    });
+
+    it("should trim and lowercase email", () => {
+      const result = LoginSchema.safeParse({
+        email: "  Alice.Admin@Example.COM  ",
+        password: "short",
+      });
+      expect(result.success).toBe(true);
+      if (result.success) {
+        expect(result.data.email).toBe("alice.admin@example.com");
+      }
     });
 
     it("should reject invalid emails", () => {
@@ -53,13 +69,57 @@ describe("Validation Schemas", () => {
       expect(result.success).toBe(false);
     });
 
-    it("should validate a correct registration payload", () => {
+    it("should reject non-digit 6-char code", () => {
       const result = RegisterSchema.safeParse({
-        email: "newuser@example.com",
+        email: "test@test.com",
+        code: "12ab56",
+        password: "SuperSecurePassword123#",
+      });
+      expect(result.success).toBe(false);
+    });
+
+    it("should validate and normalize a correct registration payload", () => {
+      const result = RegisterSchema.safeParse({
+        email: "  NewUser@Example.COM ",
         code: "654321",
         password: "SuperSecurePassword123#",
       });
       expect(result.success).toBe(true);
+      if (result.success) {
+        expect(result.data.email).toBe("newuser@example.com");
+      }
+    });
+  });
+
+  describe("ForgotPasswordSchema", () => {
+    it("should trim and lowercase email", () => {
+      const result = ForgotPasswordSchema.safeParse({
+        email: "  Bob@Example.ORG ",
+      });
+      expect(result.success).toBe(true);
+      if (result.success) {
+        expect(result.data.email).toBe("bob@example.org");
+      }
+    });
+  });
+
+  describe("parsePositiveIntId", () => {
+    it("should accept strict positive integers", () => {
+      expect(parsePositiveIntId("1")).toBe(1);
+      expect(parsePositiveIntId("42")).toBe(42);
+      expect(parsePositiveIntId(99)).toBe(99);
+    });
+
+    it("should reject suffixed, negative, zero, or overflowing IDs", () => {
+      expect(parsePositiveIntId("1.png")).toBeNull();
+      expect(parsePositiveIntId("1.mp4")).toBeNull();
+      expect(parsePositiveIntId("1abc")).toBeNull();
+      expect(parsePositiveIntId("01")).toBeNull();
+      expect(parsePositiveIntId("0")).toBeNull();
+      expect(parsePositiveIntId("-5")).toBeNull();
+      expect(parsePositiveIntId("999999999999")).toBeNull();
+      expect(parsePositiveIntId("")).toBeNull();
+      expect(parsePositiveIntId(null)).toBeNull();
     });
   });
 });

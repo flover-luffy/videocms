@@ -17,45 +17,71 @@ import { withDistributedLock } from "@/lib/cache";
 
 export const POST = withApiHandler(
   async (request: NextRequest) => {
-    await requireAdmin(request);
+    const admin = await requireAdmin(request);
 
-    // 幂等性防护：如果前端传了 Idempotency-Key 则启用，否则正常通过
-    return enforceIdempotency(request, async () => {
-      const json = await request.json().catch(() => null);
-      const result = ImportSchema.safeParse(json);
-      if (!result.success) {
-        return NextResponse.json(
-          { error: result.error.issues[0]?.message ?? "请求参数无效" },
-          { status: 400 },
-        );
-      }
-      const { configId, path, title } = result.data;
-
-      if (isImporting()) {
-        return NextResponse.json(
-          { error: "由于后台正在执行定时扫描或其它任务，请稍后再试" },
-          { status: 429 },
-        );
-      }
-
-      const importResult = await withDistributedLock("import", 20 * 60, async () => {
-        setImporting(true);
-        try {
-          return await runImportTask(configId, path, title);
-        } finally {
-          setImporting(false);
+    // 幂等性防护：按管理员主体与路由隔离
+    return enforceIdempotency(
+      request,
+      async () => {
+        const json = await request.json().catch(() => null);
+        const result = ImportSchema.safeParse(json);
+        if (!result.success) {
+          return NextResponse.json(
+            { error: result.error.issues[0]?.message ?? "请求参数无效" },
+            { status: 400 },
+          );
         }
-      });
+        const { configId, path, title } = result.data;
 
-      if (!importResult) {
-        return NextResponse.json(
-          { error: "已有导入任务正在执行，请稍后再试" },
-          { status: 429 },
-        );
-      }
+        if (isImporting()) {
+          return NextResponse.json(
+            { error: "由于后台正在执行定时扫描或其它任务，请稍后再试" },
+            { status: 429 },
+          );
+        }
 
-      return NextResponse.json(importResult);
-    });
+        // 将 HTTP 超时与客户端断连信号联动至后台导入任务，避免超时后僵尸任务持续占用锁
+        const abortController = new AbortController();
+        const timeoutHandle = setTimeout(() => {
+          abortController.abort(new Error("Import request timed out"));
+        }, API_TIMEOUT_CONFIG.IMPORT);
+        const onRequestAbort = () => {
+          abortController.abort(new Error("Client disconnected"));
+        };
+        request.signal.addEventListener("abort", onRequestAbort, { once: true });
+
+        try {
+          const importResult = await withDistributedLock(
+            "import",
+            120,
+            async (lockSignal) => {
+              setImporting(true);
+              try {
+                return await runImportTask(configId, path, title, {
+                  signal: lockSignal,
+                });
+              } finally {
+                setImporting(false);
+              }
+            },
+            { signal: abortController.signal },
+          );
+
+          if (!importResult) {
+            return NextResponse.json(
+              { error: "已有导入任务正在执行，请稍后再试" },
+              { status: 429 },
+            );
+          }
+
+          return NextResponse.json(importResult);
+        } finally {
+          clearTimeout(timeoutHandle);
+          request.signal.removeEventListener("abort", onRequestAbort);
+        }
+      },
+      { scope: admin.userId },
+    );
   },
   { timeout: API_TIMEOUT_CONFIG.IMPORT },
 );

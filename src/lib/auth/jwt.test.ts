@@ -1,6 +1,6 @@
 import { decodeProtectedHeader } from "jose";
 import { describe, it, expect } from "vitest";
-import { signAccessToken, verifyToken } from "./jwt";
+import { signAccessToken, signRefreshToken, verifyToken } from "./jwt";
 
 describe("JWT Auth Utils", () => {
   const payload = { userId: 1, email: "test@example.com", role: "user" };
@@ -16,7 +16,31 @@ describe("JWT Auth Utils", () => {
       userId: 1,
       email: "test@example.com",
       role: "user",
+      tokenType: "access",
     });
+  });
+
+  it("should reject refresh token when access token is expected", async () => {
+    const refreshToken = await signRefreshToken(payload);
+    expect(await verifyToken(refreshToken)).toBeNull();
+
+    const verified = await verifyToken(refreshToken, {
+      expectedType: "refresh",
+    });
+    expect(verified).toMatchObject({
+      userId: 1,
+      email: "test@example.com",
+      role: "user",
+      tokenType: "refresh",
+    });
+    expect(verified?.jti).toBeTruthy();
+  });
+
+  it("should reject access token when refresh token is expected", async () => {
+    const accessToken = await signAccessToken(payload);
+    expect(
+      await verifyToken(accessToken, { expectedType: "refresh" }),
+    ).toBeNull();
   });
 
   it("should return null for an invalid token", async () => {

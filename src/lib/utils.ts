@@ -3,6 +3,40 @@
  */
 
 /**
+ * 脱敏展示用户邮箱，防止在房间成员列表/聊天消息中泄露完整登录邮箱
+ * 例：alice@example.com -> al***@e***.com
+ */
+export function maskEmail(email: string): string {
+  const trimmed = email.trim();
+  const atIndex = trimmed.indexOf("@");
+  if (atIndex <= 0) {
+    if (trimmed.length <= 2) return "***";
+    return `${trimmed.slice(0, 2)}***`;
+  }
+
+  const local = trimmed.slice(0, atIndex);
+  const domain = trimmed.slice(atIndex + 1);
+
+  const maskedLocal =
+    local.length <= 1
+      ? "*"
+      : local.length === 2
+        ? `${local[0]}*`
+        : `${local.slice(0, 2)}***`;
+
+  const lastDot = domain.lastIndexOf(".");
+  if (lastDot <= 0) {
+    return `${maskedLocal}@***`;
+  }
+
+  const domainHost = domain.slice(0, lastDot);
+  const tld = domain.slice(lastDot + 1);
+  const maskedHost = domainHost.length > 0 ? `${domainHost[0]}***` : "***";
+
+  return `${maskedLocal}@${maskedHost}.${tld}`;
+}
+
+/**
  * 类型守卫：检查数组元素是否全为字符串
  */
 function isStringArray(value: unknown[]): value is string[] {

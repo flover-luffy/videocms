@@ -61,6 +61,8 @@ requireEnv(REQUIRED_ENVS[4]);
 // JWT 配置
 export const JWT_CONFIG = {
   ALG: "RS256",
+  ISSUER: process.env.JWT_ISSUER || "videocms",
+  AUDIENCE: process.env.JWT_AUDIENCE || "videocms-web",
   ACCESS_TOKEN_TTL: process.env.JWT_ACCESS_TTL || "2h",
   REFRESH_TOKEN_TTL: process.env.JWT_REFRESH_TTL || "7d",
   ACCESS_TOKEN_MAX_AGE: 2 * 60 * 60, // 2 小时 (以秒为单位)

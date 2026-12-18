@@ -6,64 +6,95 @@ import { withApiHandler } from "@/lib/api-handler";
 import { LoginSchema } from "@/lib/validation";
 import { setAuthCookies } from "@/lib/auth/cookies";
 import { AuditLogger } from "@/lib/audit-logger";
-import { cacheManager } from "@/lib/cache";
+import {
+  atomicFixedWindowIncrement,
+  getFixedWindowCount,
+  resetFixedWindow,
+} from "@/lib/cache";
 import { getClientIp } from "@/lib/server-utils";
-import { AppError } from "@/lib/errors";
 
-const loginAttemptCache = cacheManager.getCache<{
-  count: number;
-  timestamp: number;
-}>("login-attempts", 5000, 900);
+const LOGIN_LOCK_NAMESPACE = "login-attempts";
+const LOGIN_WINDOW_MS = 15 * 60 * 1000;
+/** 同一 IP + 同一邮箱 15 分钟内最大失败次数 */
+const MAX_IP_EMAIL_ATTEMPTS = 5;
+/** 同一 IP 跨账号撞库 15 分钟内最大失败次数 */
+const MAX_IP_ATTEMPTS = 20;
+/** 单邮箱跨 IP 渐进退避阈值（不全局硬锁合法用户，仅触发延迟退避） */
+const SOFT_EMAIL_BACKOFF_THRESHOLD = 10;
+
 const DUMMY_PASSWORD_HASH =
   "$2b$12$GlX.P4kdpxa.cSC0GGCbcegtDmpWPiYWYlFCTBKun/lN/T1WMSWCm";
 
-function getLoginRateLimitKeys(email: string, ip: string): string[] {
-  return [`ip:${ip}`, `email:${email.toLowerCase()}`];
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-async function trackLoginAttempt(
-  key: string,
-  success: boolean,
-): Promise<void> {
-  const cacheKey = `login:attempts:${key}`;
-  const maxAttempts = 5;
+function getIpEmailKey(email: string, ip: string): string {
+  return `ip-email:${ip}:${email.toLowerCase()}`;
+}
 
-  if (success) {
-    await loginAttemptCache.delete(cacheKey);
-    return;
-  }
+function getIpKey(ip: string): string {
+  return `ip:${ip}`;
+}
 
-  const existing = await loginAttemptCache.get(cacheKey);
-  const attempts = (existing?.count ?? 0) + 1;
+function getSoftEmailKey(email: string): string {
+  return `email-soft:${email.toLowerCase()}`;
+}
 
-  await loginAttemptCache.set(
-    cacheKey,
-    { count: attempts, timestamp: Date.now() },
-    900,
+async function isLoginRateLimited(email: string, ip: string): Promise<boolean> {
+  const [ipEmailRecord, ipRecord] = await Promise.all([
+    getFixedWindowCount(LOGIN_LOCK_NAMESPACE, getIpEmailKey(email, ip)),
+    getFixedWindowCount(LOGIN_LOCK_NAMESPACE, getIpKey(ip)),
+  ]);
+
+  return (
+    (ipEmailRecord !== null && ipEmailRecord.count >= MAX_IP_EMAIL_ATTEMPTS) ||
+    (ipRecord !== null && ipRecord.count >= MAX_IP_ATTEMPTS)
   );
+}
 
-  if (attempts >= maxAttempts) {
-    throw AppError.tooManyRequests(
-      `登录尝试次数过多，请在 15 分钟后重试（已尝试 ${attempts} 次）`
+async function applySoftEmailBackoffIfNeeded(email: string): Promise<void> {
+  const softRecord = await getFixedWindowCount(
+    LOGIN_LOCK_NAMESPACE,
+    getSoftEmailKey(email),
+  );
+  if (softRecord && softRecord.count >= SOFT_EMAIL_BACKOFF_THRESHOLD) {
+    const delayMs = Math.min(
+      2000,
+      (softRecord.count - SOFT_EMAIL_BACKOFF_THRESHOLD + 1) * 250,
     );
+    await sleep(delayMs);
   }
 }
 
-async function isLoginRateLimited(key: string): Promise<boolean> {
-  const data = await loginAttemptCache.get(`login:attempts:${key}`);
-  return data !== null && data.count >= 5;
+async function recordFailedLogin(email: string, ip: string): Promise<void> {
+  await Promise.all([
+    atomicFixedWindowIncrement(
+      LOGIN_LOCK_NAMESPACE,
+      getIpEmailKey(email, ip),
+      LOGIN_WINDOW_MS,
+      10000,
+    ),
+    atomicFixedWindowIncrement(
+      LOGIN_LOCK_NAMESPACE,
+      getIpKey(ip),
+      LOGIN_WINDOW_MS,
+      10000,
+    ),
+    atomicFixedWindowIncrement(
+      LOGIN_LOCK_NAMESPACE,
+      getSoftEmailKey(email),
+      LOGIN_WINDOW_MS,
+      10000,
+    ),
+  ]);
 }
 
-async function trackLoginAttempts(
-  keys: string[],
-  success: boolean,
-): Promise<void> {
-  await Promise.all(keys.map((key) => trackLoginAttempt(key, success)));
-}
-
-async function isAnyLoginRateLimited(keys: string[]): Promise<boolean> {
-  const results = await Promise.all(keys.map((key) => isLoginRateLimited(key)));
-  return results.some(Boolean);
+async function clearLoginFailures(email: string, ip: string): Promise<void> {
+  await Promise.all([
+    resetFixedWindow(LOGIN_LOCK_NAMESPACE, getIpEmailKey(email, ip)),
+    resetFixedWindow(LOGIN_LOCK_NAMESPACE, getSoftEmailKey(email)),
+  ]);
 }
 
 export const POST = withApiHandler(async (request: NextRequest) => {
@@ -79,11 +110,10 @@ export const POST = withApiHandler(async (request: NextRequest) => {
   }
 
   const { email, password } = result.data;
-  const rateLimitKeys = getLoginRateLimitKeys(email, ip);
 
   let isRateLimited = false;
   try {
-    isRateLimited = await isAnyLoginRateLimited(rateLimitKeys);
+    isRateLimited = await isLoginRateLimited(email, ip);
   } catch (err) {
     console.warn("[Login] Unable to check rate limit", err);
   }
@@ -97,14 +127,19 @@ export const POST = withApiHandler(async (request: NextRequest) => {
   }
 
   try {
-    const user = await prisma.user.findUnique({ where: { email } });
+    await applySoftEmailBackoffIfNeeded(email).catch(() => {});
+
+    // 大小写不敏感查找，兼容历史账号同时配合规范化小写邮箱
+    const user = await prisma.user.findFirst({
+      where: { email: { equals: email, mode: "insensitive" } },
+    });
     const valid = await bcrypt.compare(
       password,
       user?.passwordHash ?? DUMMY_PASSWORD_HASH,
     );
     if (!user) {
       try {
-        await trackLoginAttempts(rateLimitKeys, false);
+        await recordFailedLogin(email, ip);
       } catch (err) {
         console.warn("[Login] Unable to record failed login attempt", err);
       }
@@ -114,7 +149,7 @@ export const POST = withApiHandler(async (request: NextRequest) => {
 
     if (!valid) {
       try {
-        await trackLoginAttempts(rateLimitKeys, false);
+        await recordFailedLogin(email, ip);
       } catch (err) {
         console.warn("[Login] Unable to record failed login attempt", err);
       }
@@ -123,7 +158,7 @@ export const POST = withApiHandler(async (request: NextRequest) => {
     }
 
     try {
-      await trackLoginAttempts(rateLimitKeys, true);
+      await clearLoginFailures(email, ip);
     } catch (err) {
       console.warn("[Login] Unable to clear login counters", err);
     }

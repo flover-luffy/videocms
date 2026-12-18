@@ -30,10 +30,12 @@ export const GET = withApiHandler(async (request: NextRequest) => {
 });
 
 export const POST = withApiHandler(async (request: NextRequest) => {
-  await requireAdmin(request);
+  const admin = await requireAdmin(request);
 
-  // 幂等性防护：防止重复创建配置
-  return enforceIdempotency(request, async () => {
+  // 幂等性防护：防止重复创建配置（按管理员主体与路由隔离）
+  return enforceIdempotency(
+    request,
+    async () => {
     const json = await request.json().catch(() => null);
     const result = ConfigSchema.safeParse(json);
 
@@ -81,5 +83,7 @@ export const POST = withApiHandler(async (request: NextRequest) => {
       logger.error("创建配置失败", error);
       return NextResponse.json({ error: "创建配置失败" }, { status: 500 });
     }
-  });
+    },
+    { scope: admin.userId },
+  );
 });
