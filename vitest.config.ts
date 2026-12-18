@@ -45,7 +45,7 @@ export default defineConfig({
   plugins: [react(), tsconfigPaths()],
   test: {
     environment: "node",
-    include: ["src/**/*.test.ts"],
+    include: ["src/**/*.test.ts", "tests/**/*.test.ts"],
     globals: true,
     env: {
       JWT_PRIVATE_KEY: TEST_JWT_PRIVATE_KEY,

@@ -17,30 +17,59 @@ set -euo pipefail
 # ---------- 配置 ----------
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_DIR="$(dirname "$SCRIPT_DIR")"
-BACKUP_DIR="${PROJECT_DIR}/backups"
+
+# 安全加载 .env 环境变量（若存在，外部显式传入的环境变量优先）
+if [ -f "${PROJECT_DIR}/.env" ]; then
+    while IFS= read -r line || [ -n "$line" ]; do
+        line="${line%$'\r'}"
+        case "$line" in
+            ""|\#*) continue ;;
+        esac
+        if [[ "$line" =~ ^[A-Za-z_][A-Za-z0-9_]*= ]]; then
+            key="${line%%=*}"
+            val="${line#*=}"
+            if [[ "$val" =~ ^\"(.*)\"$ ]] || [[ "$val" =~ ^\'(.*)\'$ ]]; then
+                val="${BASH_REMATCH[1]}"
+            fi
+            if [ -z "${!key+x}" ]; then
+                export "${key}=${val}"
+            fi
+        fi
+    done < "${PROJECT_DIR}/.env"
+fi
+
+BACKUP_DIR="${BACKUP_DIR:-${PROJECT_DIR}/backups}"
 TIMESTAMP=$(date +%Y%m%d_%H%M%S)
 BACKUP_FILE="${BACKUP_DIR}/db_backup_${TIMESTAMP}.sql"
-MAX_LOCAL_DAYS=7
+MAX_LOCAL_DAYS="${BACKUP_RETENTION_DAYS:-7}"
+
+DB_CONTAINER="${POSTGRES_CONTAINER:-videocms_db}"
+DB_HOST="${POSTGRES_HOST:-}"
+DB_PORT="${POSTGRES_PORT:-5432}"
+DB_USER="${POSTGRES_USER:-postgres}"
+DB_NAME="${POSTGRES_DB:-videocms}"
+DB_PASSWORD="${POSTGRES_PASSWORD:-}"
 
 # ---------- 本地备份 ----------
 
 mkdir -p "$BACKUP_DIR"
 
 # 使用 docker exec 调用 PostgreSQL 容器内的 pg_dump
-if docker ps | grep -q 'videocms_db'; then
-    echo "   使用 docker exec videocms_db 进行 pg_dump"
-    # 加载 .env 环境变量以获取用户名和库名
-    if [ -f "${PROJECT_DIR}/.env" ]; then
-        export $(grep -v '^#' "${PROJECT_DIR}/.env" | xargs)
+if docker ps --format '{{.Names}}' | grep -Fxq "$DB_CONTAINER"; then
+    echo "   使用 docker exec ${DB_CONTAINER} 进行 pg_dump (db=${DB_NAME}, user=${DB_USER})"
+    PG_DUMP_ARGS=(-U "$DB_USER" -d "$DB_NAME" -p "$DB_PORT")
+    if [ -n "$DB_HOST" ]; then
+        PG_DUMP_ARGS=(-h "$DB_HOST" "${PG_DUMP_ARGS[@]}")
     fi
-    # 提取 Postgres 信息，若未在 env 定义则使用默认值
-    DB_USER="postgres"
-    DB_NAME="videocms"
 
-    # 执行备份
-    docker exec videocms_db pg_dump -U "$DB_USER" -d "$DB_NAME" > "$BACKUP_FILE"
+    # 执行备份（通过环境变量传递密码，避免暴露在命令行参数中）
+    if [ -n "$DB_PASSWORD" ]; then
+        PGPASSWORD="$DB_PASSWORD" docker exec -e PGPASSWORD "$DB_CONTAINER" pg_dump "${PG_DUMP_ARGS[@]}" > "$BACKUP_FILE"
+    else
+        docker exec "$DB_CONTAINER" pg_dump "${PG_DUMP_ARGS[@]}" > "$BACKUP_FILE"
+    fi
 else
-    echo "❌ [$(date)] 错误：未找到运行中的 videocms_db 容器"
+    echo "❌ [$(date)] 错误：未找到运行中的 ${DB_CONTAINER} 容器"
     exit 1
 fi
 

@@ -84,7 +84,7 @@ function applyCorsHeaders(
   );
   response.headers.set(
     "Access-Control-Allow-Headers",
-    "Content-Type, Authorization, Idempotency-Key",
+    "Content-Type, Authorization, Idempotency-Key, X-CSRF-Token",
   );
   response.headers.set("Access-Control-Allow-Credentials", "true");
   response.headers.set("Vary", "Origin");
@@ -201,7 +201,11 @@ export async function proxy(request: NextRequest) {
   }
 
   const csrfError = CsrfProtection.middleware(request);
-  if (csrfError) return csrfError;
+  if (csrfError) {
+    return pathname.startsWith("/api/")
+      ? applyCorsHeaders(csrfError, allowedOrigin)
+      : csrfError;
+  }
 
   if (pathname.startsWith("/api/")) {
     const clientIp = getClientIp(request);

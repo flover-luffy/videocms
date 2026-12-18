@@ -30,8 +30,9 @@ describe("核心链路与安全机制集成测试 (O-5)", () => {
             const fakeToken = "ey.......suspect-token";
             
             // 写入黑名单（背后使用的是 CacheManager 和潜在的 Redis/LRUCache）
-            // isBlacklisted 和 addToBlacklist 期望的是 string 类型的 token/jti，及其过期时间戳（字符串）
-            await addToBlacklist(fakeToken, "9999999999");
+            // addToBlacklist(token, expiresAt, reason) 期望 expiresAt 为 Date 类型
+            const expiresAt = new Date(Date.now() + 60 * 60 * 1000);
+            await addToBlacklist(fakeToken, expiresAt, "logout");
             
             // 验证黑名单系统对其拦截的定性判断
             const isBlocked = await isBlacklisted(fakeToken);

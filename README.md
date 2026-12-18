@@ -43,7 +43,7 @@ npx prisma generate
 npm run dev
 ```
 
-访问 http://localhost:3000
+访问 http://localhost:3001
 
 ## 生产部署 (Docker 微服务)
 

@@ -9,8 +9,6 @@ const allowedOrigins = (
   .map((origin) => origin.trim())
   .filter(Boolean);
 
-const primaryAllowedOrigin = allowedOrigins[0] || "http://localhost:3000";
-
 const nextConfig: NextConfig = {
   // 生产环境绝对禁止忽略类型报错
   typescript: { ignoreBuildErrors: false },
@@ -33,17 +31,19 @@ const nextConfig: NextConfig = {
   async headers() {
     const headers = [
       {
-        // 全局安全响应头
+        // 全局基础安全响应头（静态资源等不经过 proxy.ts 的路径兜底）
+        // 动态 nonce CSP 统一由 src/lib/security-headers.ts (via src/proxy.ts) 输出
+        // API CORS 统一由 src/proxy.ts 输出
         source: "/:path*",
         headers: [
           { key: "X-Content-Type-Options", value: "nosniff" },
           { key: "X-Frame-Options", value: "DENY" },
           { key: "X-XSS-Protection", value: "1; mode=block" },
           { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
-          { key: "Permissions-Policy", value: "camera=(), microphone=(), geolocation=()" },
           {
-            key: "Content-Security-Policy",
-            value: "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; font-src 'self' data:; connect-src 'self' ws: wss:; media-src 'self' blob: https:; frame-ancestors 'none';"
+            key: "Permissions-Policy",
+            value:
+              "geolocation=(), microphone=(), camera=(), payment=(), usb=(), magnetometer=(), gyroscope=(), accelerometer=()",
           },
         ],
       },
@@ -55,21 +55,6 @@ const nextConfig: NextConfig = {
         headers: [
           { key: "Cross-Origin-Opener-Policy", value: "same-origin" },
           { key: "Cross-Origin-Embedder-Policy", value: "credentialless" },
-        ],
-      },
-      {
-        // API 路由的 CORS 和缓存头
-        source: "/api/:path*",
-        headers: [
-          // CORS 头
-          {
-            key: "Access-Control-Allow-Origin",
-            value: primaryAllowedOrigin,
-          },
-          { key: "Access-Control-Allow-Methods", value: "GET, POST, PUT, DELETE, PATCH, OPTIONS" },
-          { key: "Access-Control-Allow-Headers", value: "Content-Type, Authorization, Idempotency-Key, X-CSRF-Token" },
-          { key: "Access-Control-Max-Age", value: "86400" },
-          { key: "Access-Control-Allow-Credentials", value: "true" },
         ],
       },
       {
