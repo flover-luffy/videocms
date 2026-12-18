@@ -2,6 +2,7 @@ import { StorageProvider } from "../types";
 import { OpenListClient } from "@/lib/openlist/client";
 import { ScannedItem } from "@/types";
 import { classifyFile, parseEpisodeNum } from "@/lib/openlist/utils";
+import { isSafeRemoteFileName } from "@/lib/sanitize";
 
 /**
  * OpenList / AList V3 存储提供商实现
@@ -14,22 +15,33 @@ export class OpenListProvider implements StorageProvider {
     this.client = new OpenListClient(host, token);
   }
 
+  getRootPath(): string {
+    return this.client.getRootPath();
+  }
+
+  resolvePath(path: string): string {
+    return this.client.resolvePath(path);
+  }
+
   async listDir(path: string): Promise<ScannedItem[]> {
-    const files = await this.client.listDir(path);
-    return files.map((file) => {
-      const fullPath = `${path}/${file.name}`.replace(/\/+/g, "/");
-      const category = classifyFile(file.name);
-      const parsed = parseEpisodeNum(file.name);
-      return {
-        path: fullPath,
-        name: file.name,
-        size: file.size,
-        category,
-        seasonNum: parsed?.seasonNum,
-        episodeNum: parsed?.episodeNum,
-        isDir: file.is_dir,
-      };
-    });
+    const resolvedPath = this.client.resolvePath(path);
+    const files = await this.client.listDir(resolvedPath);
+    return files
+      .filter((file) => isSafeRemoteFileName(file.name))
+      .map((file) => {
+        const fullPath = `${resolvedPath}/${file.name}`.replace(/\/+/g, "/");
+        const category = classifyFile(file.name);
+        const parsed = parseEpisodeNum(file.name);
+        return {
+          path: fullPath,
+          name: file.name,
+          size: file.size,
+          category,
+          seasonNum: parsed?.seasonNum,
+          episodeNum: parsed?.episodeNum,
+          isDir: file.is_dir,
+        };
+      });
   }
 
   async getFile(

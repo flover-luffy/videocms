@@ -4,40 +4,45 @@ import { requireUser } from "@/lib/auth/require-auth";
 import { WatchRoomService } from "@/services/watch-room.service";
 import { AppError } from "@/lib/errors";
 import { logger } from "@/lib/logger";
+import { WatchRoomCreateSchema } from "@/lib/validation";
 
 /**
  * POST /api/watch-room
  * 创建一起看房间
  * Body: { seriesId, episodeId, name? }
  */
-export const POST = withApiHandler(async (req: NextRequest) => {
-  const user = await requireUser(req);
-  const body = await req.json();
+export const POST = withApiHandler(
+  async (req: NextRequest) => {
+    const user = await requireUser(req);
+    const body = await req.json().catch(() => null);
+    const parsed = WatchRoomCreateSchema.safeParse(body);
 
-  const { seriesId, episodeId, name } = body;
+    if (!parsed.success) {
+      return NextResponse.json(
+        { error: parsed.error.issues[0]?.message ?? "参数格式无效" },
+        { status: 400 },
+      );
+    }
 
-  if (typeof seriesId !== "number" || typeof episodeId !== "number") {
-    return NextResponse.json(
-      { error: "参数不完整，需要 seriesId(number) 和 episodeId(number)" },
-      { status: 400 },
-    );
-  }
+    const { seriesId, episodeId, name } = parsed.data;
 
-  try {
-    const room = await WatchRoomService.createRoom({
-      hostId: user.userId,
-      seriesId,
-      episodeId,
-      name: typeof name === "string" ? name : undefined,
-    });
+    try {
+      const room = await WatchRoomService.createRoom({
+        hostId: user.userId,
+        seriesId,
+        episodeId,
+        name,
+      });
 
-    return NextResponse.json({ success: true, data: room }, { status: 201 });
-  } catch (error) {
-    if (error instanceof AppError) throw error;
-    logger.error("创建观看房间失败", error);
-    return NextResponse.json({ error: "创建观看房间失败" }, { status: 500 });
-  }
-});
+      return NextResponse.json({ success: true, data: room }, { status: 201 });
+    } catch (error) {
+      if (error instanceof AppError) throw error;
+      logger.error("创建观看房间失败", error);
+      return NextResponse.json({ error: "创建观看房间失败" }, { status: 500 });
+    }
+  },
+  { maxBodySize: 8 * 1024 },
+);
 
 /**
  * GET /api/watch-room

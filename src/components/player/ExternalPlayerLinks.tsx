@@ -90,6 +90,59 @@ const safeDecode = (value: string) => {
   }
 };
 
+export function sanitizeExternalMediaUrl(rawUrl: string): string | null {
+  if (!rawUrl || typeof rawUrl !== "string") return null;
+  const trimmed = rawUrl.trim();
+  if (!trimmed || /[\x00-\x1F\x7F]/.test(trimmed)) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+      return null;
+    }
+    return parsed.href;
+  } catch {
+    return null;
+  }
+}
+
+export function buildSafeExternalPlayerUrl(
+  type: string,
+  safeSourceUrl: string,
+  title: string,
+): string {
+  const urlNoProtocol = safeSourceUrl.replace(/^https?:\/\//, "");
+  const protocol = safeSourceUrl.startsWith("https://") ? "https" : "http";
+
+  switch (type) {
+    case "potplayer":
+      return `potplayer://${safeSourceUrl}`;
+    case "vlc":
+      return `vlc://${safeSourceUrl}`;
+    case "iina":
+      return `iina://weblink?url=${encodeURIComponent(safeSourceUrl)}`;
+    case "nplayer":
+      return `nplayer-${protocol}://${urlNoProtocol}`;
+    case "infuse":
+      return `infuse://x-callback-url/play?url=${encodeURIComponent(safeSourceUrl)}`;
+    case "mxplayer": {
+      // 编码 # 与 ; 防止 Android Intent URI 参数注入（如伪造 package / browser_fallback_url）
+      const intentSafeUrl = safeSourceUrl
+        .replace(/#/g, "%23")
+        .replace(/;/g, "%3B");
+      const intentSafeTitle = encodeURIComponent(title).replace(/;/g, "%3B");
+      return `intent:${intentSafeUrl}#Intent;package=com.mxtech.videoplayer.ad;S.title=${intentSafeTitle};end`;
+    }
+    case "iplay":
+      return `iplay://play/any?type=url&url=${toBase64(safeSourceUrl)}`;
+    case "fileball":
+      return `filebox://play?url=${encodeURIComponent(safeSourceUrl)}`;
+    case "oplayer":
+      return `oplayer://${safeSourceUrl}`;
+    default:
+      return safeSourceUrl;
+  }
+}
+
 const toBase64 = (value: string) => {
   const bytes = new TextEncoder().encode(value);
   const chars =
@@ -123,34 +176,14 @@ function ExternalPlayerLinks({
   const [isOpen, setIsOpen] = useState(false);
   const dropdownRef = useRef<HTMLDivElement>(null);
 
-  const sourceUrl = useMemo(() => safeDecode(url), [url]);
+  const sourceUrl = useMemo(
+    () => sanitizeExternalMediaUrl(safeDecode(url)) ?? sanitizeExternalMediaUrl(url),
+    [url],
+  );
 
   const buildPlayerUrl = (type: string) => {
-    const urlNoProtocol = sourceUrl.replace(/^https?:\/\//, "");
-    const protocol = sourceUrl.startsWith("https") ? "https" : "http";
-
-    switch (type) {
-      case "potplayer":
-        return `potplayer://${sourceUrl}`;
-      case "vlc":
-        return `vlc://${sourceUrl}`;
-      case "iina":
-        return `iina://weblink?url=${encodeURIComponent(sourceUrl)}`;
-      case "nplayer":
-        return `nplayer-${protocol}://${urlNoProtocol}`;
-      case "infuse":
-        return `infuse://x-callback-url/play?url=${encodeURIComponent(sourceUrl)}`;
-      case "mxplayer":
-        return `intent:${sourceUrl}#Intent;package=com.mxtech.videoplayer.ad;S.title=${encodeURIComponent(title)};end`;
-      case "iplay":
-        return `iplay://play/any?type=url&url=${toBase64(sourceUrl)}`;
-      case "fileball":
-        return `filebox://play?url=${encodeURIComponent(sourceUrl)}`;
-      case "oplayer":
-        return `oplayer://${sourceUrl}`;
-      default:
-        return sourceUrl;
-    }
+    if (!sourceUrl) return "#";
+    return buildSafeExternalPlayerUrl(type, sourceUrl, title);
   };
 
   const handleIconError = (type: string) => {
@@ -176,7 +209,7 @@ function ExternalPlayerLinks({
     return () => document.removeEventListener("mousedown", handleClickOutside);
   }, [isOpen]);
 
-  if (!url) {
+  if (!sourceUrl) {
     return null;
   }
 
@@ -240,7 +273,7 @@ function ExternalPlayerLinks({
                 key={player.type}
                 href={buildPlayerUrl(player.type)}
                 target="_blank"
-                rel="noreferrer"
+                rel="noopener noreferrer"
                 title={`${player.name} - ${player.desc}`}
                 aria-label={`使用 ${player.name} 播放`}
                 className="group flex flex-col items-center gap-1.5 rounded-xl py-2.5 px-1.5 transition-all duration-150 hover:bg-white/[0.06] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400/80"

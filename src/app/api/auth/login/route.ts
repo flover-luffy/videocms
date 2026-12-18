@@ -5,6 +5,7 @@ import { signAccessToken, signRefreshToken } from "@/lib/auth/jwt";
 import { withApiHandler } from "@/lib/api-handler";
 import { LoginSchema } from "@/lib/validation";
 import { setAuthCookies } from "@/lib/auth/cookies";
+import { CsrfProtection } from "@/lib/csrf-protection";
 import { AuditLogger } from "@/lib/audit-logger";
 import {
   atomicFixedWindowIncrement,
@@ -115,7 +116,11 @@ export const POST = withApiHandler(async (request: NextRequest) => {
   try {
     isRateLimited = await isLoginRateLimited(email, ip);
   } catch (err) {
-    console.warn("[Login] Unable to check rate limit", err);
+    console.error("[Login] Unable to check rate limit, failing closed", err);
+    return NextResponse.json(
+      { error: "认证服务暂时不可用，请稍后重试" },
+      { status: 503 },
+    );
   }
 
   if (isRateLimited) {
@@ -175,6 +180,7 @@ export const POST = withApiHandler(async (request: NextRequest) => {
     });
 
     setAuthCookies(res, { accessToken, refreshToken });
+    await CsrfProtection.setCsrfCookie(res, `u:${user.id}`);
     return res;
   } catch (error) {
     const { logger } = await import("@/lib/logger");

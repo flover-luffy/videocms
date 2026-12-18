@@ -14,6 +14,21 @@ interface SetAuthCookiesOptions {
 import { JWT_CONFIG } from "@/config";
 
 /**
+ * 判断是否应为 Cookie 设置 Secure 标志（默认 Fail-Closed）：
+ * 仅在显式 development / test 环境或设置 COOKIE_SECURE=false 时允许非 HTTPS，
+ * 避免 staging 或遗漏 NODE_ENV 时静默降级。
+ */
+export function shouldUseSecureCookies(): boolean {
+  if (process.env.COOKIE_SECURE === "false") {
+    return false;
+  }
+  return (
+    process.env.NODE_ENV !== "development" &&
+    process.env.NODE_ENV !== "test"
+  );
+}
+
+/**
  * 统一将 access_token 和 refresh_token 写入 HttpOnly Cookie
  * @param res   NextResponse 实例
  * @param opts  Token 选项
@@ -22,7 +37,7 @@ export function setAuthCookies(
   res: NextResponse,
   opts: SetAuthCookiesOptions,
 ): void {
-  const isSecure = opts.secure ?? process.env.NODE_ENV === "production";
+  const isSecure = opts.secure ?? shouldUseSecureCookies();
 
   const baseOptions = {
     httpOnly: true,

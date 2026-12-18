@@ -11,16 +11,23 @@ import { logger } from "@/lib/logger";
 export const GET = withApiHandler(async (request: NextRequest) => {
   await requireAdmin(request);
 
-  const query = request.nextUrl.searchParams.get("q");
-  if (!query || query.trim().length === 0) {
+  const rawQuery = request.nextUrl.searchParams.get("q");
+  const query = rawQuery?.trim() ?? "";
+  if (query.length === 0) {
     return NextResponse.json(
       { error: "缺少搜索关键词参数 q" },
       { status: 400 },
     );
   }
+  if (query.length > 100) {
+    return NextResponse.json(
+      { error: "搜索关键词长度不能超过 100 字符" },
+      { status: 400 },
+    );
+  }
 
   try {
-    const candidates = await searchTmdbCandidates(query.trim());
+    const candidates = await searchTmdbCandidates(query);
     return NextResponse.json({ candidates });
   } catch (error) {
     logger.error("TMDB 搜索失败", error);

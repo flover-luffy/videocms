@@ -12,6 +12,9 @@ import { classifyFile, parseEpisodeNum } from "./utils";
 import { withRetry } from "../retry-utils";
 import { openlistCircuitBreaker } from "@/lib/circuit-breaker";
 import { cacheManager } from "@/lib/cache";
+import { safeOutboundPostJson } from "@/lib/url-security";
+import { PathValidator, isSafeRemoteFileName } from "@/lib/sanitize";
+import { AppError } from "@/lib/errors";
 
 // 缓存配置
 const LIST_CACHE_TTL = 300; // 5 分钟
@@ -56,40 +59,46 @@ export class OpenListClient {
 
   /**
    * 构造 OpenList 代理直链
-   * 自动补全 rootPath，并处理编码问题防止双重编码
+   * 自动补全 rootPath，并按路径段编码防止双重编码与路径遍历
    */
   public getProxyUrl(subPath: string, sign: string): string {
     const fullPath = this.resolvePath(subPath);
-    // 先解码再编码，确保不会出现 %25 (即 % 被重复编码)
-    let encodedPath = "";
-    try {
-      encodedPath = encodeURI(decodeURIComponent(fullPath));
-    } catch {
-      encodedPath = encodeURI(fullPath);
-    }
+    const encodedPath = fullPath
+      .split("/")
+      .map((segment) => {
+        if (!segment) return "";
+        return encodeURIComponent(segment);
+      })
+      .join("/");
     return `${this.host}/d${encodedPath}?sign=${sign}`;
   }
 
-  /** 将输入路径统一处理为从根节点起始的绝对路径风格 */
-  private resolvePath(subPath: string): string {
+  /** 将输入路径统一处理为从根节点起始的绝对路径风格，并强制防止前缀碰撞与目录遍历 */
+  public resolvePath(subPath: string): string {
     const cleaned = subPath.trim();
-    if (cleaned === "" || cleaned === "/")
-      return this.rootPath === "/" ? "/" : this.rootPath;
+    if (cleaned === "" || cleaned === "/") {
+      return this.rootPath === "/" ? "/" : this.rootPath.replace(/\/+$/, "");
+    }
 
-    // 规范化路径，去除冗余的 /
-    let normalized = ("/" + cleaned).replace(/\/+/g, "/").replace(/\/$/, "");
+    // 统一先经 PathValidator 解码并拒绝 .. / 多重编码 / 控制字符 / Windows ADS
+    let normalized = PathValidator.sanitizePath(cleaned);
 
     // 如果内部已经存在 rootPath 前缀了，不要重复拼接
-    // 关键修复：确保 rootPath 不是以 "/" 结尾，避免 startsWith 判断失效
-    const root = this.rootPath.replace(/\/$/, "");
-    if (root !== "" && root !== "/" && !normalized.startsWith(root)) {
-      normalized = (root + "/" + normalized).replace(/\/+/g, "/");
+    // 严格按目录边界匹配，防止 /movies-private 碰撞 /movies 前缀逃逸
+    const root = this.rootPath.replace(/\/+$/, "");
+    if (
+      root !== "" &&
+      root !== "/" &&
+      normalized !== root &&
+      !normalized.startsWith(`${root}/`)
+    ) {
+      normalized = `${root}${normalized}`.replace(/\/+/g, "/");
     }
 
     return normalized;
   }
 
-  /** 发起带 Token 认证的 POST 请求（带重试和熔断器保护） */
+  /** 发起带 Token 认证的 POST 请求（带每次出站 SSRF 防护、重试和熔断器保护） */
   private async post<T>(
     endpoint: string,
     body: Record<string, unknown>,
@@ -97,37 +106,22 @@ export class OpenListClient {
     return openlistCircuitBreaker.execute(async () => {
       return withRetry(
         async () => {
-          const controller = new AbortController();
-          const timer = setTimeout(() => controller.abort(), this.timeout);
-
-          try {
-            const res = await fetch(`${this.host}${endpoint}`, {
-              method: "POST",
-              headers: {
-                "Content-Type": "application/json",
-                Authorization: this.token,
-              },
-              body: JSON.stringify(body),
-              signal: controller.signal,
-            });
-
-            if (!res.ok) {
-              throw new Error(
-                `OpenList API HTTP ${res.status}: ${await res.text()}`,
-              );
-            }
-
-            const json = (await res.json()) as T;
-            return json;
-          } finally {
-            clearTimeout(timer);
-          }
+          return safeOutboundPostJson<T>(`${this.host}${endpoint}`, {
+            headers: {
+              "Content-Type": "application/json",
+              Authorization: this.token,
+            },
+            body: JSON.stringify(body),
+            timeoutMs: this.timeout,
+          });
         },
         {
           maxRetries: 3,
           baseDelay: 1000,
           maxDelay: 10000,
           backoffMultiplier: 2,
+          // SSRF 拦截 / 4xx 客户端错误不重试
+          shouldRetry: (err) => !(err instanceof AppError && err.statusCode < 500),
         },
       );
     });
@@ -215,6 +209,12 @@ export class OpenListClient {
 
       const folders: string[] = [];
       for (const file of files) {
+        if (!isSafeRemoteFileName(file.name)) {
+          console.warn(
+            `[OpenList] 跳过不安全的远端文件名: ${JSON.stringify(file.name)}`,
+          );
+          continue;
+        }
         const fullPath = `${currentAbsolutePath}/${file.name}`.replace(
           /\/+/g,
           "/",

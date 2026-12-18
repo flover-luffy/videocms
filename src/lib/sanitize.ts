@@ -32,7 +32,7 @@ export class PathValidator {
       throw AppError.badRequest(`路径长度超限：最大允许 ${this.MAX_PATH_LENGTH} 字符，实际 ${path.length} 字符`);
     }
 
-    // ✅ 2. 递归解码直到不再变化（防止 %25 = % 的双重编码攻击）
+    // ✅ 2. 递归解码直到不再变化（防止 %25 = % 的双重/多重编码攻击）
     let decoded = path;
     let previousDecoded = "";
     let iterations = 0;
@@ -43,10 +43,20 @@ export class PathValidator {
       try {
         decoded = decodeURIComponent(decoded);
       } catch {
-        // 解码失败，使用当前值
-        break;
+        // 含非法 percent-encoding 序列，直接拒绝避免被下游再次解码绕过
+        throw AppError.badRequest("路径包含无效的 URL 编码序列");
       }
       iterations++;
+    }
+
+    // 达到迭代上限后仍存在可继续解码的内容，判定为恶意多重编码
+    if (decoded !== previousDecoded) {
+      throw AppError.badRequest("路径包含过深的多重 URL 编码");
+    }
+
+    // 禁止解码后仍残留可能触发遍历或分隔符绕过的编码序列
+    if (/%(?:2e|2f|5c|00|25)/i.test(decoded)) {
+      throw AppError.badRequest("路径包含非法的残留编码序列");
     }
 
     // ✅ 3. Unicode 规范化（防止规范化旁路）
@@ -101,25 +111,18 @@ export class PathValidator {
     // ✅ 6. 重组路径
     const result = "/" + safeParts.join("/");
 
-    // ✅ 7. 基路径检查（可选的白名单验证）
+    // ✅ 7. 基路径检查（可选的白名单验证，防止前缀碰撞如 /movies-private 逃逸 /movies）
     if (basePath) {
-      const baseNormalized = basePath.endsWith("/") ? basePath : basePath + "/";
-      if (!result.startsWith(baseNormalized)) {
+      const cleanBase = basePath.replace(/\/+$/, "") || "/";
+      if (
+        cleanBase !== "/" &&
+        result !== cleanBase &&
+        !result.startsWith(`${cleanBase}/`)
+      ) {
         throw AppError.badRequest(
-          `路径安全检查失败：路径 "${result}" 试图逃逸基准目录 "${basePath}"`
+          `路径安全检查失败：路径 "${result}" 试图逃逸基准目录 "${basePath}"`,
         );
       }
-    }
-
-    // ✅ 8. 最终验证：规范化前后路径要合理相关
-    const expectedPatterns = [/^[a-zA-Z0-9\-_./]+$/, /^\/[a-zA-Z0-9\-_.\/]*$/];
-
-    const isValidPattern = expectedPatterns.some((pattern) =>
-      pattern.test(normalized),
-    );
-
-    if (!isValidPattern && normalized.includes("%")) {
-      console.warn(`[PathValidator] 路径包含编码字符，但无效: ${normalized}`);
     }
 
     return result;
@@ -171,4 +174,21 @@ export function sanitizePath(path: string): string {
  */
 export function isPathSafe(path: string): boolean {
   return PathValidator.isPathSafe(path);
+}
+
+/**
+ * 校验远端（OpenList）返回的文件/目录名是否安全，防止路径分隔符、遍历段和控制字符注入
+ */
+export function isSafeRemoteFileName(name: string): boolean {
+  if (typeof name !== "string") return false;
+  const trimmed = name.trim();
+  if (trimmed.length === 0 || trimmed.length > 512) return false;
+  if (trimmed === "." || trimmed === "..") return false;
+  if (name.includes("/") || name.includes("\\") || name.includes("..")) {
+    return false;
+  }
+  if (/[\x00-\x1F\x7F]/.test(name)) {
+    return false;
+  }
+  return true;
 }

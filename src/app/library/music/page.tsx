@@ -2,6 +2,7 @@
 import { useState, useEffect } from "react";
 import Link from "next/link";
 import Navbar from "@/components/layout/Navbar";
+import { toCssUrl } from "@/lib/utils";
 
 interface AlbumItem {
   id: number;
@@ -133,7 +134,9 @@ export default function MusicLibraryPage() {
             }}
             className="fade-in-up"
           >
-            {albums.map((album) => (
+            {albums.map((album) => {
+              const coverCssUrl = toCssUrl(album.coverUrl);
+              return (
               <Link
                 key={album.id}
                 href={`/library/music/album/${album.id}`}
@@ -148,8 +151,8 @@ export default function MusicLibraryPage() {
                 <div
                   style={{
                     aspectRatio: "1/1",
-                    background: album.coverUrl
-                      ? `url(${album.coverUrl}) center/cover`
+                    background: coverCssUrl
+                      ? `${coverCssUrl} center/cover`
                       : "linear-gradient(135deg, #1e293b, #0f172a)",
                     borderRadius: "0.75rem",
                     marginBottom: "0.75rem",
@@ -198,7 +201,8 @@ export default function MusicLibraryPage() {
                   {album.artist || "群星"} {album.year && `• ${album.year}`}
                 </p>
               </Link>
-            ))}
+              );
+            })}
           </div>
         )}
       </main>

@@ -6,6 +6,7 @@ import bcrypt from "bcryptjs";
 import { withApiHandler } from "@/lib/api-handler";
 import { RegisterSchema } from "@/lib/validation";
 import { setAuthCookies } from "@/lib/auth/cookies";
+import { CsrfProtection } from "@/lib/csrf-protection";
 import { createRateLimiter, RATE_LIMITS } from "@/lib/rate-limit";
 import { atomicFixedWindowIncrement, resetFixedWindow } from "@/lib/cache";
 import { logger } from "@/lib/logger";
@@ -120,8 +121,9 @@ export const POST = withApiHandler(async (request: NextRequest) => {
       user: { id: newUser.id, email: newUser.email, role: newUser.role },
     });
 
-    // 6. 统一写入双 Token HttpOnly Cookie（与 login 行为一致）
+    // 6. 统一写入双 Token HttpOnly Cookie（与 login 行为一致）并轮换会话绑定 CSRF Cookie
     setAuthCookies(res, { accessToken, refreshToken });
+    await CsrfProtection.setCsrfCookie(res, `u:${newUser.id}`);
 
     return res;
   } catch (error) {

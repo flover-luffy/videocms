@@ -47,6 +47,23 @@ export interface AggregatedMetrics {
   throughput: number;
 }
 
+const MAX_ENDPOINT_PATTERN_LENGTH = 200;
+const MIN_TREND_INTERVAL_SECONDS = 1;
+const MAX_TREND_INTERVAL_SECONDS = 86400;
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/**
+ * 将通配符模式安全编译为线性时间正则（仅支持 `*` 通配符，其余元字符一律转义）
+ */
+function compileWildcardPattern(rawPattern: string): RegExp {
+  const collapsed = rawPattern.slice(0, MAX_ENDPOINT_PATTERN_LENGTH).replace(/\*+/g, "*");
+  const escaped = collapsed.split("*").map(escapeRegExp).join(".*");
+  return new RegExp(`^${escaped}$`);
+}
+
 /**
  * 性能监控收集器
  */
@@ -77,7 +94,7 @@ class PerformanceMonitor {
 
     if (endpointPattern) {
       if (typeof endpointPattern === "string") {
-        const pattern = new RegExp(`^${endpointPattern.replace(/\*/g, ".*")}$`);
+        const pattern = compileWildcardPattern(endpointPattern);
         filtered = this.metrics.filter((m) => pattern.test(m.endpoint));
       } else {
         filtered = this.metrics.filter((m) => endpointPattern.test(m.endpoint));
@@ -142,12 +159,18 @@ class PerformanceMonitor {
   getTrendMetrics(
     intervalSeconds: number = 60,
   ): Record<string, AggregatedMetrics> {
+    const safeInterval =
+      Number.isFinite(intervalSeconds) &&
+      intervalSeconds >= MIN_TREND_INTERVAL_SECONDS &&
+      intervalSeconds <= MAX_TREND_INTERVAL_SECONDS
+        ? Math.floor(intervalSeconds)
+        : 60;
     const trends: Record<number, PerformanceMetrics[]> = {};
     const now = Date.now();
 
     for (const metric of this.metrics) {
       const interval = Math.floor(
-        (now - metric.timestamp) / (intervalSeconds * 1000),
+        (now - metric.timestamp) / (safeInterval * 1000),
       );
       if (!trends[interval]) {
         trends[interval] = [];

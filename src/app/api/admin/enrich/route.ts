@@ -4,7 +4,7 @@ import { searchTmdbMetadata, fetchTmdbById } from "@/lib/tmdb/client";
 import { withApiHandler } from "@/lib/api-handler";
 import { requireAdmin } from "@/lib/auth/require-auth";
 import { logger } from "@/lib/logger";
-import { parsePositiveIntId } from "@/lib/validation";
+import { AdminEnrichSchema } from "@/lib/validation";
 
 /**
  * 手动强制刷新/补全某部影视的 TMDB 元数据
@@ -17,19 +17,21 @@ import { parsePositiveIntId } from "@/lib/validation";
 export const POST = withApiHandler(async (request: NextRequest) => {
   await requireAdmin(request);
   const body = await request.json().catch(() => null);
-  const seriesIdRaw = body?.seriesId;
-  if (!seriesIdRaw) {
-    return NextResponse.json({ error: "Missing seriesId" }, { status: 400 });
+  const parsed = AdminEnrichSchema.safeParse(body);
+  if (!parsed.success) {
+    return NextResponse.json(
+      { error: parsed.error.issues[0]?.message ?? "请求参数无效" },
+      { status: 400 },
+    );
   }
 
-  const seriesId = parsePositiveIntId(
-    typeof seriesIdRaw === "number" || typeof seriesIdRaw === "string"
-      ? seriesIdRaw
-      : null,
-  );
-  if (seriesId === null) {
+  const { seriesId, tmdbId: manualTmdbId, type: manualType } = parsed.data;
+  if (
+    (manualTmdbId !== undefined && manualType === undefined) ||
+    (manualTmdbId === undefined && manualType !== undefined)
+  ) {
     return NextResponse.json(
-      { error: "Invalid seriesId Format" },
+      { error: "手动匹配模式需要同时提供有效的 tmdbId 与 type" },
       { status: 400 },
     );
   }
@@ -44,13 +46,7 @@ export const POST = withApiHandler(async (request: NextRequest) => {
     }
 
     // 判断是手动校正模式还是自动搜索模式
-    const manualTmdbId =
-      typeof body?.tmdbId === "number" || typeof body?.tmdbId === "string"
-        ? parsePositiveIntId(body.tmdbId)
-        : null;
-    const manualType: "movie" | "tv" | null =
-      body?.type === "movie" || body?.type === "tv" ? body.type : null;
-    const isManualMatch = manualTmdbId !== null && manualType !== null;
+    const isManualMatch = manualTmdbId !== undefined && manualType !== undefined;
 
     let details;
     try {

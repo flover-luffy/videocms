@@ -18,6 +18,7 @@ import { getClientIp } from "@/lib/server-utils";
 import { withRetry } from "@/lib/retry-utils";
 import { parsePositiveIntId } from "@/lib/validation";
 import { cacheManager } from "@/lib/cache";
+import { isSafeRemoteFileName } from "@/lib/sanitize";
 
 const PLAY_EVENT_DEDUPE_TTL_SECONDS = 24 * 60 * 60;
 const playEventDedupeCache = cacheManager.getCache<{ ts: number }>(
@@ -113,7 +114,7 @@ export const GET = withApiHandler(
       const subtitleExts = [".srt", ".vtt"];
 
       const subTasks = dirFiles
-        .filter((f) => !f.is_dir)
+        .filter((f) => !f.is_dir && isSafeRemoteFileName(f.name))
         .map((f) => {
           const extDot = f.name.lastIndexOf(".");
           if (extDot === -1) return null;
@@ -170,7 +171,6 @@ export const GET = withApiHandler(
         {
           error:
             "由于存储服务器响应超时，获取视频资源失败。建议检查 AList 配置或 CORS 设置。",
-          details: err instanceof Error ? err.message : String(err),
         },
         { status: 502 },
       );

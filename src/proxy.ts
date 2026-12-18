@@ -1,14 +1,18 @@
 import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
 import { importSPKI, jwtVerify } from "jose";
-import { addSecurityHeaders } from "@/lib/security-headers";
+import { addSecurityHeaders, buildCspHeader } from "@/lib/security-headers";
 import { CsrfProtection } from "@/lib/csrf-protection";
 import { getClientIp } from "@/lib/server-utils";
+import {
+  applyCorsHeaders,
+  isCrossOriginRequest,
+  resolveCorsOrigin,
+} from "@/lib/cors";
 
 const JWT_ALG = "RS256";
 const JWT_ISSUER = process.env.JWT_ISSUER || "videocms";
 const JWT_AUDIENCE = process.env.JWT_AUDIENCE || "videocms-web";
-const DEFAULT_ALLOWED_ORIGIN = "http://localhost:3000";
 const MAX_RATE_LIMIT_KEYS = 20_000;
 
 const jwtPublicKey = normalizePublicKey(process.env.JWT_PUBLIC_KEY);
@@ -47,55 +51,16 @@ function getJwtPublicKey() {
   return publicKeyPromise;
 }
 
-function getConfiguredCorsOrigins(): string[] {
-  const raw =
-    process.env.API_ALLOWED_ORIGINS ||
-    process.env.ALLOWED_ORIGINS ||
-    DEFAULT_ALLOWED_ORIGIN;
-
-  return raw
-    .split(",")
-    .map((origin) => origin.trim())
-    .filter(Boolean);
-}
-
-function resolveCorsOrigin(request: NextRequest): string {
-  const allowedOrigins = getConfiguredCorsOrigins();
-  const requestOrigin = request.headers.get("origin")?.trim();
-
-  if (!requestOrigin) {
-    return allowedOrigins[0] ?? DEFAULT_ALLOWED_ORIGIN;
-  }
-
-  if (allowedOrigins.includes("*") || allowedOrigins.includes(requestOrigin)) {
-    return requestOrigin;
-  }
-
-  return allowedOrigins[0] ?? DEFAULT_ALLOWED_ORIGIN;
-}
-
-function applyCorsHeaders(
+function finalizeEarlyResponse(
   response: NextResponse,
-  allowedOrigin: string,
+  pathname: string,
+  allowedOrigin: string | null,
   includeMaxAge = false,
 ): NextResponse {
-  response.headers.set("Access-Control-Allow-Origin", allowedOrigin);
-  response.headers.set(
-    "Access-Control-Allow-Methods",
-    "GET, POST, PUT, DELETE, PATCH, OPTIONS",
-  );
-  response.headers.set(
-    "Access-Control-Allow-Headers",
-    "Content-Type, Authorization, Idempotency-Key, X-CSRF-Token",
-  );
-  response.headers.set("Access-Control-Allow-Credentials", "true");
-  response.headers.set("Vary", "Origin");
-
-  if (includeMaxAge) {
-    response.headers.set("Access-Control-Max-Age", "86400");
+  if (pathname.startsWith("/api/")) {
+    applyCorsHeaders(response, allowedOrigin, includeMaxAge);
   }
-
-  return response;
+  return addSecurityHeaders(response, undefined, pathname);
 }
 
 function cleanupExpiredEntries() {
@@ -176,7 +141,10 @@ function extractBearerToken(request: NextRequest): string | null {
   return match?.[1] ?? null;
 }
 
-function handleUnauthorized(request: NextRequest, allowedOrigin: string) {
+function handleUnauthorized(
+  request: NextRequest,
+  allowedOrigin: string | null,
+) {
   const { pathname } = request.nextUrl;
 
   if (pathname.startsWith("/api/")) {
@@ -184,32 +152,94 @@ function handleUnauthorized(request: NextRequest, allowedOrigin: string) {
       { error: "Unauthorized or insufficient permissions" },
       { status: 401 },
     );
-    return applyCorsHeaders(response, allowedOrigin);
+    return finalizeEarlyResponse(response, pathname, allowedOrigin);
   }
 
   const url = request.nextUrl.clone();
   url.pathname = "/login";
   url.searchParams.set("callbackUrl", pathname);
-  return NextResponse.redirect(url);
+  return finalizeEarlyResponse(NextResponse.redirect(url), pathname, null);
+}
+
+async function resolveSessionContext(request: NextRequest): Promise<{
+  sessionScope: string;
+  verifiedRole: string | null;
+  hasValidAccessToken: boolean;
+}> {
+  const token =
+    request.cookies.get("access_token")?.value || extractBearerToken(request);
+  if (token) {
+    try {
+      const { payload } = await jwtVerify(token, await getJwtPublicKey(), {
+        algorithms: [JWT_ALG],
+        issuer: JWT_ISSUER,
+        audience: JWT_AUDIENCE,
+      });
+
+      if (payload.tokenType === "access" && typeof payload.userId === "number") {
+        return {
+          sessionScope: `u:${payload.userId}`,
+          verifiedRole: typeof payload.role === "string" ? payload.role : null,
+          hasValidAccessToken: true,
+        };
+      }
+    } catch {
+      // access_token 过期或无效时继续尝试以 refresh_token 推导 CSRF 会话绑定（不授予访问权限）
+    }
+  }
+
+  const refreshToken = request.cookies.get("refresh_token")?.value;
+  if (refreshToken) {
+    try {
+      const { payload } = await jwtVerify(refreshToken, await getJwtPublicKey(), {
+        algorithms: [JWT_ALG],
+        issuer: JWT_ISSUER,
+        audience: JWT_AUDIENCE,
+      });
+
+      if (payload.tokenType === "refresh" && typeof payload.userId === "number") {
+        return {
+          sessionScope: `u:${payload.userId}`,
+          verifiedRole: null,
+          hasValidAccessToken: false,
+        };
+      }
+    } catch {
+      // refresh_token 无效则回退匿名态
+    }
+  }
+
+  return { sessionScope: "anon", verifiedRole: null, hasValidAccessToken: false };
 }
 
 export async function proxy(request: NextRequest) {
   const { pathname } = request.nextUrl;
-  const allowedOrigin = resolveCorsOrigin(request);
+  const isApiPath = pathname.startsWith("/api/");
+  const allowedOrigin = isApiPath ? resolveCorsOrigin(request) : null;
 
   if (request.method === "OPTIONS") {
+    if (!isApiPath || (isCrossOriginRequest(request) && !allowedOrigin)) {
+      const denied = NextResponse.json(
+        { error: "CORS origin not allowed" },
+        { status: 403 },
+      );
+      return finalizeEarlyResponse(denied, pathname, null);
+    }
     const response = new NextResponse(null, { status: 204 });
-    return applyCorsHeaders(response, allowedOrigin, true);
+    return finalizeEarlyResponse(response, pathname, allowedOrigin, true);
   }
 
-  const csrfError = CsrfProtection.middleware(request);
+  const session = await resolveSessionContext(request);
+
+  const csrfError = await CsrfProtection.middleware(
+    request,
+    session.sessionScope,
+  );
   if (csrfError) {
-    return pathname.startsWith("/api/")
-      ? applyCorsHeaders(csrfError, allowedOrigin)
-      : csrfError;
+    return finalizeEarlyResponse(csrfError, pathname, allowedOrigin);
   }
 
-  if (pathname.startsWith("/api/")) {
+  if (isApiPath) {
     const clientIp = getClientIp(request);
 
     if (pathname === "/api/auth/login" && request.method === "POST") {
@@ -219,13 +249,21 @@ export async function proxy(request: NextRequest) {
         AUTH_RATE_LIMIT,
       );
       if (authRateLimitResponse) {
-        return applyCorsHeaders(authRateLimitResponse, allowedOrigin);
+        return finalizeEarlyResponse(
+          authRateLimitResponse,
+          pathname,
+          allowedOrigin,
+        );
       }
     }
 
     const apiRateLimitResponse = checkRateLimit(clientIp, "api", API_RATE_LIMIT);
     if (apiRateLimitResponse) {
-      return applyCorsHeaders(apiRateLimitResponse, allowedOrigin);
+      return finalizeEarlyResponse(
+        apiRateLimitResponse,
+        pathname,
+        allowedOrigin,
+      );
     }
   }
 
@@ -238,35 +276,21 @@ export async function proxy(request: NextRequest) {
     pathname.startsWith("/api/user");
 
   if (isAdminPath || isUserPath) {
-    const token =
-      request.cookies.get("access_token")?.value || extractBearerToken(request);
-
-    if (!token) {
+    if (!session.hasValidAccessToken) {
       return handleUnauthorized(request, allowedOrigin);
     }
 
-    try {
-      const { payload } = await jwtVerify(token, await getJwtPublicKey(), {
-        algorithms: [JWT_ALG],
-        issuer: JWT_ISSUER,
-        audience: JWT_AUDIENCE,
-      });
-
-      if (payload.tokenType !== "access") {
-        return handleUnauthorized(request, allowedOrigin);
-      }
-
-      if (isAdminPath && payload.role !== "admin") {
-        return handleUnauthorized(request, allowedOrigin);
-      }
-    } catch {
+    if (isAdminPath && session.verifiedRole !== "admin") {
       return handleUnauthorized(request, allowedOrigin);
     }
   }
 
   const nonce = btoa(crypto.randomUUID());
+  const csp = buildCspHeader(nonce);
   const requestHeaders = new Headers(request.headers);
   requestHeaders.set("x-nonce", nonce);
+  // Next.js App Router 从请求头 Content-Security-Policy 中提取 nonce 并自动注入页面 <script>
+  requestHeaders.set("Content-Security-Policy", csp);
 
   const response = NextResponse.next({
     request: {
@@ -274,12 +298,18 @@ export async function proxy(request: NextRequest) {
     },
   });
 
-  if (!request.cookies.has("__csrf_token")) {
-    CsrfProtection.setCsrfCookie(response);
+  const hasValidCsrf = await CsrfProtection.hasValidCsrfCookie(
+    request,
+    session.sessionScope,
+  );
+  if (!hasValidCsrf) {
+    await CsrfProtection.setCsrfCookie(response, session.sessionScope);
   }
 
-  applyCorsHeaders(response, allowedOrigin);
-  return addSecurityHeaders(response, nonce, pathname);
+  if (isApiPath) {
+    applyCorsHeaders(response, allowedOrigin);
+  }
+  return addSecurityHeaders(response, nonce, pathname, csp);
 }
 
 export const config = {

@@ -5,6 +5,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { useState, type FormEvent } from "react";
 import AuthShell from "@/components/layout/AuthShell";
 import { fetchWithCsrf } from "@/lib/fetch-client";
+import { sanitizeCallbackUrl } from "@/lib/utils";
 
 export default function LoginPage() {
   const router = useRouter();
@@ -32,11 +33,10 @@ export default function LoginPage() {
       const data = await response.json();
 
       if (response.ok) {
-        const callbackUrl = searchParams.get("callbackUrl");
-        const safeCallbackUrl =
-          callbackUrl?.startsWith("/") && !callbackUrl.startsWith("//")
-            ? callbackUrl
-            : "/";
+        const safeCallbackUrl = sanitizeCallbackUrl(
+          searchParams.get("callbackUrl"),
+          window.location.origin,
+        );
         router.push(safeCallbackUrl);
       } else {
         setErrorMsg(data.error || "登录失败，请检查邮箱或密码。");

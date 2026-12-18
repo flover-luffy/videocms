@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { verifyToken, signAccessToken, signRefreshToken } from "@/lib/auth/jwt";
 import { withApiHandler } from "@/lib/api-handler";
-import { setAuthCookies } from "@/lib/auth/cookies";
+import { setAuthCookies, shouldUseSecureCookies } from "@/lib/auth/cookies";
+import { CsrfProtection } from "@/lib/csrf-protection";
 import { prisma } from "@/lib/db";
 import {
   consumeRefreshTokenAtomically,
@@ -11,7 +12,7 @@ import {
 function clearAuthCookies(res: NextResponse): void {
   const baseOptions = {
     httpOnly: true,
-    secure: process.env.NODE_ENV === "production",
+    secure: shouldUseSecureCookies(),
     sameSite: "lax" as const,
     maxAge: 0,
   };
@@ -123,11 +124,12 @@ export const POST = withApiHandler(async (request: NextRequest) => {
     },
   });
 
-  // 更新双令牌 Cookie
+  // 更新双令牌 Cookie 并轮换会话绑定 CSRF Token
   setAuthCookies(res, {
     accessToken: newAccessToken,
     refreshToken: newRefreshToken,
   });
+  await CsrfProtection.setCsrfCookie(res, `u:${user.id}`);
 
   return res;
 });

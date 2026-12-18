@@ -7,16 +7,31 @@ import { prisma } from "@/lib/db";
 import { withApiHandler } from "@/lib/api-handler";
 import { normalizeJsonArray, safeJsonParse } from "@/lib/utils";
 import { logger } from "@/lib/logger";
+import {
+  parsePaginationParam,
+  SeriesTypeQuerySchema,
+} from "@/lib/validation";
 
 export const GET = withApiHandler(async (request: NextRequest) => {
   const { searchParams } = request.nextUrl;
-  const page = Math.max(1, parseInt(searchParams.get("page") ?? "1", 10));
-  const limit = Math.min(50, parseInt(searchParams.get("limit") ?? "20", 10));
-  const type = searchParams.get("type");
+  const page = parsePaginationParam(searchParams.get("page"), 1, 10_000);
+  const limit = parsePaginationParam(searchParams.get("limit"), 20, 50);
+  const rawType = searchParams.get("type");
   const featured = searchParams.get("featured");
 
   const where: Record<string, unknown> = {};
-  if (type && type !== "all") where.type = type;
+  if (rawType !== null && rawType !== "") {
+    const parsedType = SeriesTypeQuerySchema.safeParse(rawType);
+    if (!parsedType.success) {
+      return NextResponse.json(
+        { error: "无效的媒体类型参数 type" },
+        { status: 400 },
+      );
+    }
+    if (parsedType.data !== "all") {
+      where.type = parsedType.data;
+    }
+  }
   if (featured === "true") where.isFeatured = true;
 
   try {

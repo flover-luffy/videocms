@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { generateCaptcha, setCaptcha } from "@/lib/captcha";
 import { randomUUID } from "node:crypto";
 import { createRateLimiter, RATE_LIMITS } from "@/lib/rate-limit";
+import { shouldUseSecureCookies } from "@/lib/auth/cookies";
 import type { NextRequest } from "next/server";
 
 const rateLimiter = createRateLimiter(RATE_LIMITS.auth);
@@ -37,7 +38,7 @@ export async function GET(request: NextRequest) {
   // 将 captchaId 存入 cookie，有效期 5 分钟
   response.cookies.set("captcha_id", captchaId, {
     httpOnly: true,
-    secure: process.env.NODE_ENV === "production",
+    secure: shouldUseSecureCookies(),
     sameSite: "lax",
     path: "/",
     maxAge: 300,

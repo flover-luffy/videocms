@@ -2,6 +2,91 @@
  * 通用工具库 (客户端/服务端兼容)
  */
 
+const WATCH_ROOM_ID_REGEX = /^[a-zA-Z0-9_-]{8,40}$/;
+
+/**
+ * 校验一起看房间 ID 格式（防止客户端路径遍历 CSPT）
+ */
+export function isSafeWatchRoomId(roomId: string): boolean {
+  return WATCH_ROOM_ID_REGEX.test(roomId);
+}
+
+/**
+ * 校验并归一化登录回跳路径，防止 //evil.com、/\evil.com 与控制字符开放重定向
+ */
+export function sanitizeCallbackUrl(
+  rawUrl: string | null | undefined,
+  currentOrigin: string = "https://local.invalid",
+): string {
+  if (!rawUrl || typeof rawUrl !== "string") return "/";
+  const trimmed = rawUrl.trim();
+  if (
+    !trimmed ||
+    !trimmed.startsWith("/") ||
+    trimmed.startsWith("//") ||
+    trimmed.includes("\\") ||
+    /[\x00-\x1F\x7F]/.test(trimmed)
+  ) {
+    return "/";
+  }
+
+  try {
+    const base = new URL(currentOrigin);
+    const parsed = new URL(trimmed, base);
+    if (parsed.origin !== base.origin) {
+      return "/";
+    }
+    const normalized = `${parsed.pathname}${parsed.search}${parsed.hash}`;
+    if (!normalized.startsWith("/") || normalized.startsWith("//")) {
+      return "/";
+    }
+    return normalized;
+  } catch {
+    return "/";
+  }
+}
+
+/**
+ * 校验并规范化用于 CSS url(...) 的图片地址：
+ * - 仅允许 http: / https: 协议或同源相对路径（/开头且非 //）
+ * - 拒绝引号、括号、分号、反斜杠及控制/空白字符，防止内联 CSS 属性注入
+ */
+export function sanitizeCssImageUrl(
+  rawUrl: string | null | undefined,
+): string | null {
+  if (!rawUrl || typeof rawUrl !== "string") return null;
+  const trimmed = rawUrl.trim();
+  if (!trimmed || /[\x00-\x1F\x7F"'();\\\s]/.test(trimmed)) {
+    return null;
+  }
+
+  if (trimmed.startsWith("/") && !trimmed.startsWith("//")) {
+    return trimmed;
+  }
+
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+      return null;
+    }
+    const href = parsed.href;
+    if (/[\x00-\x1F\x7F"'();\\\s]/.test(href)) {
+      return null;
+    }
+    return href;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 安全构造 CSS url("...") 表达式
+ */
+export function toCssUrl(rawUrl: string | null | undefined): string | null {
+  const safeUrl = sanitizeCssImageUrl(rawUrl);
+  return safeUrl ? `url("${safeUrl}")` : null;
+}
+
 /**
  * 脱敏展示用户邮箱，防止在房间成员列表/聊天消息中泄露完整登录邮箱
  * 例：alice@example.com -> al***@e***.com

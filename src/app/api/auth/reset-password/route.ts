@@ -11,10 +11,11 @@ import { AppError } from "@/lib/errors";
 const rateLimiter = createRateLimiter(RATE_LIMITS.auth);
 
 const ResetPasswordSchema = z.object({
-  token: z.string().min(1, "重置令牌不能为空"),
+  token: z.string().min(1, "重置令牌不能为空").max(256, "重置令牌格式无效"),
   password: z
     .string()
     .min(12, "密码至少需要 12 个字符")
+    .max(128, "密码最多 128 个字符")
     .regex(/[A-Z]/, "密码必须包含至少一个大写字母")
     .regex(/[0-9]/, "密码必须包含至少一个数字")
     .regex(/[!@#$%^&*]/, "密码必须包含至少一个特殊字符 (!@#$%^&*)"),

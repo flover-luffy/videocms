@@ -163,7 +163,7 @@ let redisClient: Redis | null = globalForRedis.redisClient || null;
 if (!redisClient && shouldUseRedis && process.env.REDIS_URL) {
   redisClient = new Redis(process.env.REDIS_URL, {
     maxRetriesPerRequest: 3,
-    showFriendlyErrorStack: process.env.NODE_ENV !== "production",
+    showFriendlyErrorStack: process.env.NODE_ENV === "development",
     // Docker 容器启动时 DNS 可能尚未就绪，配置渐进式延迟重连策略
     retryStrategy(times: number) {
       if (times > 20) {

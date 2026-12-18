@@ -9,7 +9,8 @@ import { getCookie } from "./utils";
  * 写操作（POST/PUT/DELETE/PATCH）额外附加 Content-Type
  */
 function buildHeaders(method: string, extraHeaders?: HeadersInit): HeadersInit {
-  const csrfToken = getCookie("__csrf_token") || "";
+  const csrfToken =
+    getCookie("__Host-csrf_token") || getCookie("__csrf_token") || "";
   const base: Record<string, string> = {
     "x-csrf-token": csrfToken,
   };

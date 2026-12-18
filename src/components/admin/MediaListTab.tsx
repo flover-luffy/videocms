@@ -5,6 +5,7 @@ import Link from "next/link";
 import TmdbMatchModal from "@/components/admin/TmdbMatchModal";
 import EmptyStatePanel from "@/components/layout/EmptyStatePanel";
 import { fetchWithCsrf } from "@/lib/fetch-client";
+import { toCssUrl } from "@/lib/utils";
 
 interface AdminMediaItem {
   id: number;
@@ -185,6 +186,7 @@ export default function MediaListTab() {
                   ? "剧集"
                   : "未知";
             const hasPoster = Boolean(item.posterUrl);
+            const posterCssUrl = toCssUrl(item.posterUrl);
 
             return (
               <article
@@ -195,10 +197,8 @@ export default function MediaListTab() {
                   <div
                     className="h-[132px] w-[88px] shrink-0 rounded-xl bg-cover bg-center bg-no-repeat"
                     style={{
-                      backgroundImage: item.posterUrl
-                        ? `url(${item.posterUrl})`
-                        : undefined,
-                      backgroundColor: item.posterUrl
+                      backgroundImage: posterCssUrl ?? undefined,
+                      backgroundColor: posterCssUrl
                         ? undefined
                         : "rgba(255,255,255,0.04)",
                     }}

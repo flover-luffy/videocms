@@ -9,6 +9,7 @@ import React, {
 } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { fetchWithCsrf } from "@/lib/fetch-client";
+import { isSafeWatchRoomId } from "@/lib/utils";
 import { WS_MSG } from "@/lib/ws-protocol";
 
 // ── 类型定义 ──────────────────────────────────────
@@ -422,14 +423,21 @@ const WatchTogether: React.FC<WatchTogetherProps> = ({
   const handleJoinRoom = async () => {
     const roomId = joinRoomId.trim();
     if (!roomId || !currentUserId) return;
+    if (!isSafeWatchRoomId(roomId)) {
+      setError("房间号格式无效，请检查后重试");
+      return;
+    }
     setIsJoining(true);
     setError(null);
     try {
-      const res = await fetchWithCsrf(`/api/watch-room/${roomId}`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "join" }),
-      });
+      const res = await fetchWithCsrf(
+        `/api/watch-room/${encodeURIComponent(roomId)}`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action: "join" }),
+        },
+      );
       if (!res.ok) {
         const data = await res.json().catch(() => ({}));
         const errorMessage = typeof data === "object" && data !== null && "error" in data && typeof data.error === "string"
@@ -451,11 +459,14 @@ const WatchTogether: React.FC<WatchTogetherProps> = ({
   const handleLeaveRoom = async () => {
     if (!room) return;
     try {
-      await fetchWithCsrf(`/api/watch-room/${room.id}`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "leave" }),
-      });
+      await fetchWithCsrf(
+        `/api/watch-room/${encodeURIComponent(room.id)}`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action: "leave" }),
+        },
+      );
     } catch {
       // 静默处理
     }

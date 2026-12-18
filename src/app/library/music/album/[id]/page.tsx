@@ -4,6 +4,7 @@ import Navbar from "@/components/layout/Navbar";
 import Link from "next/link";
 import type { Metadata } from "next";
 import AudioPlayer from "@/components/player/AudioPlayer";
+import { toCssUrl } from "@/lib/utils";
 
 interface PageProps {
   params: Promise<{ id: string }>;
@@ -37,6 +38,8 @@ export default async function AlbumPage({ params }: PageProps) {
   });
 
   if (!album) notFound();
+
+  const coverCssUrl = toCssUrl(album.coverUrl);
 
   return (
     <>
@@ -87,8 +90,8 @@ export default async function AlbumPage({ params }: PageProps) {
             style={{
               width: "clamp(160px, 30vw, 240px)",
               aspectRatio: "1/1",
-              background: album.coverUrl
-                ? `url(${album.coverUrl}) center/cover`
+              background: coverCssUrl
+                ? `${coverCssUrl} center/cover`
                 : "linear-gradient(135deg, #1e293b, #0f172a)",
               borderRadius: "1rem",
               boxShadow: "0 10px 40px rgba(0,0,0,0.6)",

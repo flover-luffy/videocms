@@ -5,6 +5,7 @@ import { cleanSeriesTitle, normalizePath } from "./openlist/utils";
 import { getStorageProvider } from "./storage/factory";
 import { OpenListProvider } from "./storage/providers/openlist";
 import { AppError } from "./errors";
+import { PathValidator } from "./sanitize";
 
 function assertNotAborted(signal?: AbortSignal): void {
   if (signal?.aborted) {
@@ -32,11 +33,6 @@ export async function runImportTask(
     throw AppError.notFound(`OpenList 配置不存在 (ID: ${configId})`);
   }
 
-  // 验证路径安全性
-  if (path.includes("..") || path.includes("//")) {
-    throw AppError.badRequest(`路径格式无效：不允许包含 ".." 或 "//" (path: ${path})`);
-  }
-
   // 清理和规范化标题
   const sanitizedTitle =
     manualTitle
@@ -46,22 +42,33 @@ export async function runImportTask(
 
   const provider = getStorageProvider(config);
 
+  // 先执行深度路径净化（递归解码、拒绝 ..、非法字符与多重编码）再发出任何远端请求
+  const safePath = PathValidator.sanitizePath(path);
+  const scanTargetPath =
+    provider instanceof OpenListProvider
+      ? PathValidator.sanitizePath(
+          provider.resolvePath(safePath),
+          provider.getRootPath(),
+        )
+      : safePath;
+
   // 1. 全量广域扫描
   let scanned: ScannedItem[];
   try {
     if (provider instanceof OpenListProvider) {
-      scanned = await provider.scanDirectory(path);
+      scanned = await provider.scanDirectory(scanTargetPath);
     } else {
-      scanned = await provider.listDir(path);
+      scanned = await provider.listDir(scanTargetPath);
     }
   } catch (err) {
     console.error(
-      `[ImportTask] 扫描失败 (configId=${configId}, path=${path}):`,
+      `[ImportTask] 扫描失败 (configId=${configId}, path=${scanTargetPath}):`,
       err,
     );
-    throw AppError.badGateway(
-      `扫描存储目录失败：${err instanceof Error ? err.message : String(err)} (path: ${path})`
-    );
+    if (err instanceof AppError && err.statusCode < 500) {
+      throw err;
+    }
+    throw AppError.badGateway("扫描存储目录失败，请检查存储服务连接与配置");
   }
 
   if (scanned.length === 0) {
@@ -120,10 +127,12 @@ export async function runImportTask(
   // ── 情况 A: 纯音乐导入 ──
   if (audioItems.length > 0 && groups.size === 0) {
     const inferredTitle =
-      sanitizedTitle ?? path.split("/").filter(Boolean).pop() ?? "未命名专辑";
+      sanitizedTitle ??
+      scanTargetPath.split("/").filter(Boolean).pop() ??
+      "未命名专辑";
     const data = await MediaService.importMusic({
       inferredTitle,
-      path: path,
+      path: scanTargetPath,
       configId: configId,
       audios: audioItems,
       images: imageItems,
@@ -150,12 +159,13 @@ export async function runImportTask(
       let currentTitle =
         key === "__ROOT__"
           ? (sanitizedTitle ??
-            path.split("/").filter(Boolean).pop() ??
+            scanTargetPath.split("/").filter(Boolean).pop() ??
             "未命名剧集")
           : key.split("/").filter(Boolean).pop() || "未命名剧集";
 
       currentTitle = cleanSeriesTitle(currentTitle);
-      const currentPath = key === "__ROOT__" ? normalizePath(path) : key;
+      const currentPath =
+        key === "__ROOT__" ? normalizePath(scanTargetPath) : key;
 
       return MediaService.importSeries({
         inferredTitle: currentTitle,

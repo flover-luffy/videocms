@@ -10,6 +10,7 @@ interface RetryConfig {
   baseDelay?: number; // 基础延迟（毫秒）
   maxDelay?: number; // 最大延迟（毫秒）
   backoffMultiplier?: number; // 退避倍数
+  shouldRetry?: (err: Error) => boolean; // 是否应重试（默认全部重试）
 }
 
 /**
@@ -24,6 +25,7 @@ export async function withRetry<T>(
     baseDelay = 1000,
     maxDelay = 30000,
     backoffMultiplier = 2,
+    shouldRetry,
   } = config;
 
   let lastError: Error | null = null;
@@ -34,7 +36,7 @@ export async function withRetry<T>(
     } catch (err) {
       lastError = err instanceof Error ? err : new Error(String(err));
 
-      if (attempt === maxRetries) {
+      if (attempt === maxRetries || (shouldRetry && !shouldRetry(lastError))) {
         break;
       }
 

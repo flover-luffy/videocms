@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { fetchWithCsrf } from "@/lib/fetch-client";
+import { toCssUrl } from "@/lib/utils";
 
 interface TmdbCandidate {
   tmdbId: number;
@@ -185,7 +186,9 @@ export default function TmdbMatchModal({
             )}
 
             <div className="flex-1 space-y-3 overflow-y-auto pr-1">
-              {candidates.map((candidate) => (
+              {candidates.map((candidate) => {
+                const posterCssUrl = toCssUrl(candidate.posterUrl);
+                return (
                 <article
                   key={`${candidate.type}-${candidate.tmdbId}`}
                   className="flex gap-4 rounded-[1.25rem] border border-white/10 bg-white/[0.03] p-4 transition-all hover:border-white/20 hover:bg-white/[0.05]"
@@ -193,10 +196,8 @@ export default function TmdbMatchModal({
                   <div
                     className="h-[90px] w-[60px] shrink-0 rounded-lg bg-cover bg-center bg-no-repeat"
                     style={{
-                      backgroundImage: candidate.posterUrl
-                        ? `url(${candidate.posterUrl})`
-                        : undefined,
-                      backgroundColor: candidate.posterUrl
+                      backgroundImage: posterCssUrl ?? undefined,
+                      backgroundColor: posterCssUrl
                         ? undefined
                         : "rgba(255,255,255,0.04)",
                     }}
@@ -232,7 +233,8 @@ export default function TmdbMatchModal({
                     </button>
                   </div>
                 </article>
-              ))}
+                );
+              })}
 
               {!searching && candidates.length === 0 && !error && (
                 <div className="flex min-h-[180px] items-center justify-center rounded-[1.25rem] border border-dashed border-white/10 bg-white/[0.02] px-6 text-center text-sm text-slate-500">

@@ -606,17 +606,44 @@ export function initWatchRoomWS(
   }
 
   wss.on("connection", async (ws: WsWebSocket, req: IncomingMessage) => {
-    // SECURITY: Validate Origin header to prevent CSWSH attacks
-    const origin = req.headers.origin;
-    const allowedOrigins = process.env.ALLOWED_ORIGINS
-      ? process.env.ALLOWED_ORIGINS.split(",")
-          .map((item) => item.trim())
-          .filter(Boolean)
-      : ["http://localhost:3000", "http://localhost:3001"];
+    // SECURITY: Validate Origin header to prevent CSWSH attacks (fail-closed, ignore * / null)
+    const rawOrigin = req.headers.origin?.trim();
+    const { getConfiguredCorsOrigins } = await import("./cors");
+    const allowedOrigins = new Set<string>(getConfiguredCorsOrigins());
+    if (process.env.NEXT_PUBLIC_APP_URL) {
+      try {
+        const appUrl = new URL(process.env.NEXT_PUBLIC_APP_URL.trim());
+        if (appUrl.protocol === "http:" || appUrl.protocol === "https:") {
+          allowedOrigins.add(appUrl.origin);
+        }
+      } catch {
+        // 忽略无效配置
+      }
+    }
 
-    if (origin && !allowedOrigins.includes(origin)) {
-      ws.close(1008, "Invalid origin");
-      return;
+    if (rawOrigin) {
+      let originAllowed = false;
+      if (rawOrigin.toLowerCase() !== "null") {
+        try {
+          const parsedOrigin = new URL(rawOrigin);
+          const reqHost = req.headers.host?.trim().toLowerCase();
+          const sameHost =
+            Boolean(reqHost) && parsedOrigin.host.toLowerCase() === reqHost;
+          if (
+            (parsedOrigin.protocol === "http:" ||
+              parsedOrigin.protocol === "https:") &&
+            (allowedOrigins.has(parsedOrigin.origin) || sameHost)
+          ) {
+            originAllowed = true;
+          }
+        } catch {
+          originAllowed = false;
+        }
+      }
+      if (!originAllowed) {
+        ws.close(1008, "Invalid origin");
+        return;
+      }
     }
 
     const auth = await parseAuthFromRequest(req);

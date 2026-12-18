@@ -3,23 +3,23 @@ import { withApiHandler } from "@/lib/api-handler";
 import { requireUser } from "@/lib/auth/require-auth";
 import { UserService } from "@/services/user.service";
 import { logger } from "@/lib/logger";
+import { parsePaginationParam } from "@/lib/validation";
 
 function getPagination(request: NextRequest): { limit: number; offset: number } {
-  const limit = Number.parseInt(
-    request.nextUrl.searchParams.get("limit") || "50",
-    10,
+  const safeLimit = parsePaginationParam(
+    request.nextUrl.searchParams.get("limit"),
+    50,
+    100,
   );
-  const page = Number.parseInt(
-    request.nextUrl.searchParams.get("page") || "1",
-    10,
+  const safePage = parsePaginationParam(
+    request.nextUrl.searchParams.get("page"),
+    1,
+    10_000,
   );
-
-  const safeLimit = Number.isFinite(limit) ? limit : 50;
-  const safePage = Number.isFinite(page) ? page : 1;
 
   return {
     limit: safeLimit,
-    offset: Math.max(safePage - 1, 0) * safeLimit,
+    offset: (safePage - 1) * safeLimit,
   };
 }
 

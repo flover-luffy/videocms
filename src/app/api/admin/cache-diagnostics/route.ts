@@ -6,14 +6,14 @@ import {
   searchCache,
 } from "@/lib/cache";
 import { requireAdmin } from "@/lib/auth/require-auth";
+import { logger } from "@/lib/logger";
+import { AppError } from "@/lib/errors";
 
 type CacheTestResult = {
   testStartTime: string;
   write?: string;
   read?: string;
   dataMatch?: boolean;
-  expected?: object;
-  received?: object | null;
   cleanup?: string;
   error?: string;
   status?: string;
@@ -26,29 +26,68 @@ type CacheDiagnosticsSummary = {
 };
 
 /**
- * 缓存诊断接口
- * 检查缓存系统是否正常运行，Redis 是否真的生效
+ * 缓存只读诊断接口（严格幂等，不产生写入副作用）
  * GET /api/admin/cache-diagnostics
  */
 export const GET = withApiHandler(async (request: NextRequest) => {
   await requireAdmin(request);
   try {
-    // 获取基础诊断信息
     const diagnostics = await getCacheDiagnostics();
-
-    // 检查 Redis 连接
     const redisConnected = await checkRedisConnection();
     const diagnosticsWithConnection = {
       ...diagnostics,
       redisConnected: redisConnected ? "✅ 已连接" : "❌ 未连接",
     };
 
-    // 测试搜索缓存
+    const cacheTest: CacheTestResult = {
+      testStartTime: new Date().toISOString(),
+      status: "read-only (use POST to run write/read probe)",
+    };
+
+    try {
+      cacheTest.cacheSize = await searchCache.size();
+    } catch (err) {
+      logger.warn("[CacheDiagnostics] 获取缓存大小失败", err);
+      cacheTest.cacheSize = "获取失败";
+    }
+
+    return NextResponse.json({
+      success: true,
+      systemDiagnostics: diagnosticsWithConnection,
+      cacheTest,
+      recommendation: getRecommendation(diagnosticsWithConnection, cacheTest),
+    });
+  } catch (err) {
+    if (err instanceof AppError) throw err;
+    logger.error("[CacheDiagnostics] 只读诊断失败", err);
+    return NextResponse.json(
+      {
+        success: false,
+        error: "缓存诊断检查失败",
+      },
+      { status: 500 },
+    );
+  }
+});
+
+/**
+ * 缓存主动读写探测接口（状态变更操作使用 POST，受 CSRF 保护）
+ * POST /api/admin/cache-diagnostics
+ */
+export const POST = withApiHandler(async (request: NextRequest) => {
+  await requireAdmin(request);
+  try {
+    const diagnostics = await getCacheDiagnostics();
+    const redisConnected = await checkRedisConnection();
+    const diagnosticsWithConnection = {
+      ...diagnostics,
+      redisConnected: redisConnected ? "✅ 已连接" : "❌ 未连接",
+    };
+
     const testKey = "cache-diagnostic-test";
     const testValue = {
       test: true,
       timestamp: Date.now(),
-      random: Math.random(),
     };
 
     const cacheTest: CacheTestResult = {
@@ -56,14 +95,11 @@ export const GET = withApiHandler(async (request: NextRequest) => {
     };
 
     try {
-      // 写入测试数据
       await searchCache.set(testKey, testValue, 60);
       cacheTest.write = "✅ 成功";
 
-      // 等待一下，确保数据已持久化（如果是 Redis）
       await new Promise((resolve) => setTimeout(resolve, 100));
 
-      // 读取测试数据
       const retrieved = await searchCache.get(testKey);
       if (
         retrieved &&
@@ -76,24 +112,21 @@ export const GET = withApiHandler(async (request: NextRequest) => {
       } else {
         cacheTest.read = "❌ 失败";
         cacheTest.dataMatch = false;
-        cacheTest.expected = testValue;
-        cacheTest.received = retrieved;
       }
 
-      // 清理测试数据
       await searchCache.delete(testKey);
       cacheTest.cleanup = "✅ 完成";
     } catch (err) {
-      cacheTest.error = err instanceof Error ? err.message : String(err);
+      logger.warn("[CacheDiagnostics] 缓存读写测试异常", err);
+      cacheTest.error = "缓存读写探测异常";
       cacheTest.status = "❌ 异常";
     }
 
-    // 检查缓存大小
     try {
-      const size = await searchCache.size();
-      cacheTest.cacheSize = size;
+      cacheTest.cacheSize = await searchCache.size();
     } catch (err) {
-      cacheTest.cacheSize = `获取失败: ${err instanceof Error ? err.message : String(err)}`;
+      logger.warn("[CacheDiagnostics] 获取缓存大小失败", err);
+      cacheTest.cacheSize = "获取失败";
     }
 
     return NextResponse.json({
@@ -103,10 +136,12 @@ export const GET = withApiHandler(async (request: NextRequest) => {
       recommendation: getRecommendation(diagnosticsWithConnection, cacheTest),
     });
   } catch (err) {
+    if (err instanceof AppError) throw err;
+    logger.error("[CacheDiagnostics] 主动探测失败", err);
     return NextResponse.json(
       {
         success: false,
-        error: err instanceof Error ? err.message : String(err),
+        error: "缓存主动探测失败",
       },
       { status: 500 },
     );

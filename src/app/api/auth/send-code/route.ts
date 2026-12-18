@@ -7,6 +7,7 @@ import { validateCaptcha } from "@/lib/captcha";
 import { getClientIp } from "@/lib/server-utils";
 import { sendEmail } from "@/lib/email";
 import { withApiHandler } from "@/lib/api-handler";
+import { NormalizedEmailSchema } from "@/lib/validation";
 
 const GENERIC_SUCCESS = {
   success: true,
@@ -36,41 +37,43 @@ async function ensureMinimumResponseDuration(startedAt: number): Promise<void> {
   }
 }
 
-export const POST = withApiHandler(async (request: NextRequest) => {
-  let emailCacheKey = "";
-  let claimedEmailSlot = false;
+export const POST = withApiHandler(
+  async (request: NextRequest) => {
+    let emailCacheKey = "";
+    let claimedEmailSlot = false;
 
-  try {
-    const ip = getClientIp(request);
-    const body = await request.json().catch(() => null);
-    const email =
-      typeof body?.email === "string" ? body.email.trim().toLowerCase() : "";
-    const captcha = typeof body?.captcha === "string" ? body.captcha : "";
+    try {
+      const ip = getClientIp(request);
+      const body = await request.json().catch(() => null);
+      const rawEmail = typeof body?.email === "string" ? body.email : "";
+      const captcha = typeof body?.captcha === "string" ? body.captcha.slice(0, 32) : "";
 
-    const ipCacheKey = `send-code:ip:${ip}`;
-    const ipCached = await sendCodeCache.get(ipCacheKey);
-    if (ipCached && Date.now() - ipCached.ts < IP_COOLDOWN_SECONDS * 1000) {
-      const waitSeconds = Math.max(
-        1,
-        Math.ceil((IP_COOLDOWN_SECONDS * 1000 - (Date.now() - ipCached.ts)) / 1000),
-      );
-      return NextResponse.json(
-        { error: `请求过于频繁，请等待 ${waitSeconds} 秒后再试` },
-        { status: 429 },
-      );
-    }
+      const ipCacheKey = `send-code:ip:${ip}`;
+      const ipCached = await sendCodeCache.get(ipCacheKey);
+      if (ipCached && Date.now() - ipCached.ts < IP_COOLDOWN_SECONDS * 1000) {
+        const waitSeconds = Math.max(
+          1,
+          Math.ceil((IP_COOLDOWN_SECONDS * 1000 - (Date.now() - ipCached.ts)) / 1000),
+        );
+        return NextResponse.json(
+          { error: `请求过于频繁，请等待 ${waitSeconds} 秒后再试` },
+          { status: 429 },
+        );
+      }
 
-    const captchaId = request.cookies.get("captcha_id")?.value;
-    if (!captchaId || !captcha || !(await validateCaptcha(captchaId, captcha))) {
-      return NextResponse.json(
-        { error: "图形验证码错误或已过期，请刷新重试" },
-        { status: 400 },
-      );
-    }
+      const captchaId = request.cookies.get("captcha_id")?.value;
+      if (!captchaId || !captcha || !(await validateCaptcha(captchaId, captcha))) {
+        return NextResponse.json(
+          { error: "图形验证码错误或已过期，请刷新重试" },
+          { status: 400 },
+        );
+      }
 
-    if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-      return NextResponse.json({ error: "无效的邮箱格式" }, { status: 400 });
-    }
+      const parsedEmail = NormalizedEmailSchema.safeParse(rawEmail);
+      if (!parsedEmail.success) {
+        return NextResponse.json({ error: "无效的邮箱格式" }, { status: 400 });
+      }
+      const email = parsedEmail.data;
 
     if (isDisposableEmail(email)) {
       return NextResponse.json(
@@ -188,4 +191,6 @@ export const POST = withApiHandler(async (request: NextRequest) => {
       { status: 500 },
     );
   }
-});
+  },
+  { maxBodySize: 4 * 1024 },
+);

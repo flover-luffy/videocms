@@ -3,6 +3,8 @@ import { withApiHandler } from "@/lib/api-handler";
 import { verifyToken } from "@/lib/auth/jwt";
 import { extractBearerToken } from "@/lib/auth/request-token";
 import { addToBlacklist } from "@/lib/auth/token-blacklist";
+import { shouldUseSecureCookies } from "@/lib/auth/cookies";
+import { CsrfProtection } from "@/lib/csrf-protection";
 
 /**
  * 用户退出登录 API
@@ -53,29 +55,31 @@ export const POST = withApiHandler(async (request: NextRequest) => {
   }
 
   const res = NextResponse.json({ success: true, message: "登出成功" });
+  const isSecure = shouldUseSecureCookies();
 
-  // 清除 HttpOnly Cookie
+  // 清除 HttpOnly Cookie 并重置匿名态 CSRF Token
   res.cookies.set("refresh_token", "", {
     httpOnly: true,
-    secure: process.env.NODE_ENV === "production",
+    secure: isSecure,
     sameSite: "lax",
     maxAge: 0,
     path: "/api/auth",
   });
   res.cookies.set("refresh_token", "", {
     httpOnly: true,
-    secure: process.env.NODE_ENV === "production",
+    secure: isSecure,
     sameSite: "lax",
     maxAge: 0,
     path: "/",
   });
   res.cookies.set("access_token", "", {
     httpOnly: true,
-    secure: process.env.NODE_ENV === "production",
+    secure: isSecure,
     sameSite: "lax",
     maxAge: 0,
     path: "/",
   });
+  await CsrfProtection.setCsrfCookie(res, "anon");
 
   return res;
 });

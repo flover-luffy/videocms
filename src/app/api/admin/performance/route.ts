@@ -5,6 +5,10 @@ import {
   generatePerformanceReport,
 } from "@/lib/performance-monitor";
 import { requireAdmin } from "@/lib/auth/require-auth";
+import { logger } from "@/lib/logger";
+import { AppError } from "@/lib/errors";
+
+const MAX_ENDPOINT_QUERY_LENGTH = 200;
 
 /**
  * 性能监控 API
@@ -21,9 +25,15 @@ export const GET = withApiHandler(async (request: NextRequest) => {
 
     switch (type) {
       case "endpoint":
-        if (!endpoint) {
+        if (!endpoint || endpoint.trim().length === 0) {
           return NextResponse.json(
             { error: "endpoint 参数必需（当type=endpoint时）" },
+            { status: 400 },
+          );
+        }
+        if (endpoint.length > MAX_ENDPOINT_QUERY_LENGTH) {
+          return NextResponse.json(
+            { error: `endpoint 参数长度不能超过 ${MAX_ENDPOINT_QUERY_LENGTH} 字符` },
             { status: 400 },
           );
         }
@@ -42,10 +52,24 @@ export const GET = withApiHandler(async (request: NextRequest) => {
         data = performanceMonitor.getRecentErrors(30);
         break;
 
-      case "trends":
-        const interval = parseInt(url.searchParams.get("interval") || "60", 10);
+      case "trends": {
+        const rawInterval = url.searchParams.get("interval") ?? "60";
+        if (!/^\d+$/.test(rawInterval)) {
+          return NextResponse.json(
+            { error: "interval 参数必须为 1 到 86400 之间的正整数" },
+            { status: 400 },
+          );
+        }
+        const interval = Number(rawInterval);
+        if (!Number.isSafeInteger(interval) || interval < 1 || interval > 86400) {
+          return NextResponse.json(
+            { error: "interval 参数必须为 1 到 86400 之间的正整数" },
+            { status: 400 },
+          );
+        }
         data = performanceMonitor.getTrendMetrics(interval);
         break;
+      }
 
       case "report":
         data = generatePerformanceReport();
@@ -65,10 +89,12 @@ export const GET = withApiHandler(async (request: NextRequest) => {
       data,
     });
   } catch (err) {
+    if (err instanceof AppError) throw err;
+    logger.error("[AdminPerformance] 查询性能监控失败", err);
     return NextResponse.json(
       {
         success: false,
-        error: err instanceof Error ? err.message : String(err),
+        error: "获取性能监控数据失败",
       },
       { status: 500 },
     );
@@ -88,10 +114,12 @@ export const DELETE = withApiHandler(async (request: NextRequest) => {
       message: "性能监控数据已清空",
     });
   } catch (err) {
+    if (err instanceof AppError) throw err;
+    logger.error("[AdminPerformance] 清空性能监控数据失败", err);
     return NextResponse.json(
       {
         success: false,
-        error: err instanceof Error ? err.message : String(err),
+        error: "清空性能监控数据失败",
       },
       { status: 500 },
     );

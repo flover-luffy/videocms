@@ -22,8 +22,8 @@ interface ApiHandlerOptions {
   maxBodySize?: number;
 }
 
-/** 默认最大请求体大小：5MB */
-const DEFAULT_MAX_BODY_SIZE = 5 * 1024 * 1024;
+/** 默认最大请求体大小：128KB（大载荷接口按需通过 maxBodySize 显式放宽） */
+const DEFAULT_MAX_BODY_SIZE = 128 * 1024;
 
 /** 写入操作的HTTP方法集合 */
 const WRITE_METHODS = new Set(["POST", "PUT", "DELETE", "PATCH"]);
@@ -178,8 +178,8 @@ export function withApiHandler<T = unknown>(
         );
       }
 
-      // 默认错误响应
-      const isDev = process.env.NODE_ENV !== "production";
+      // 默认错误响应（仅显式 development 环境暴露原始 error.message，防止 staging/未配置时 fail-open）
+      const isDev = process.env.NODE_ENV === "development";
       return NextResponse.json(
         { error: isDev ? message : "Internal Server Error" },
         { status: 500 },

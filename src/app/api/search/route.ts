@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
 import { withApiHandler } from "@/lib/api-handler";
-import { SearchSchema } from "@/lib/validation";
+import { SearchSchema, parsePaginationParam } from "@/lib/validation";
 import { createRateLimiter, RATE_LIMITS } from "@/lib/rate-limit";
 import { API_TIMEOUT_CONFIG } from "@/config";
 import { searchCache } from "@/lib/cache";
@@ -52,8 +52,8 @@ export const GET = withApiHandler(async (request: NextRequest) => {
     const { searchParams } = new URL(request.url);
     const query = searchParams.get("q") ?? "";
     const type = searchParams.get("type") ?? "all";
-    const page = Math.max(1, parseInt(searchParams.get("page") ?? "1", 10));
-    const limit = Math.min(50, Math.max(1, parseInt(searchParams.get("limit") ?? "20", 10)));
+    const page = parsePaginationParam(searchParams.get("page"), 1, 10_000);
+    const limit = parsePaginationParam(searchParams.get("limit"), 20, 50);
 
     // 验证输入
     const result = SearchSchema.safeParse({ q: query, type });

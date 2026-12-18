@@ -118,8 +118,16 @@ export class DanmakuService {
       if (!cleanText || cleanText.length < 1) {
         throw AppError.badRequest("弹幕内容不能为空");
       }
-      if (input.time < 0) {
-        throw AppError.badRequest("弹幕时间不能为负数");
+      if (!Number.isFinite(input.time) || input.time < 0 || input.time > 86400) {
+        throw AppError.badRequest("弹幕时间必须在 0 到 86400 秒之间");
+      }
+      if (
+        input.fontSize !== undefined &&
+        (!Number.isInteger(input.fontSize) ||
+          input.fontSize < 12 ||
+          input.fontSize > 48)
+      ) {
+        throw AppError.badRequest("弹幕字号必须是 12 到 48 之间的整数");
       }
       if (input.color && !HEX_COLOR_REGEX.test(input.color)) {
         throw AppError.badRequest("弹幕颜色格式错误，请使用 #RRGGBB 格式");
